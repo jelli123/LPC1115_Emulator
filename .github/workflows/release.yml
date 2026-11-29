@@ -32,7 +32,7 @@ jobs:
             board: selfbus_io8_rp2354
             extra: "-DEMU_CLI_UART=jp6"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Version bestimmen
         id: ver
@@ -45,7 +45,7 @@ jobs:
 
       - name: Toolchain aus dem Cache
         id: tc-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/toolchain
           key: arm-gnu-${{ env.TOOLCHAIN_VERSION }}
@@ -59,7 +59,7 @@ jobs:
 
       - name: Pico-SDK aus dem Cache
         id: sdk-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/pico-sdk
           key: pico-sdk-${{ env.SDK_VERSION }}
@@ -88,7 +88,7 @@ jobs:
           base="lpc1115-emu-${{ steps.ver.outputs.version }}-${{ matrix.name }}"
           for ext in uf2 hex elf; do cp "build/emulator.$ext" "out/$base.$ext"; done
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.name }}
           path: out/*
@@ -101,9 +101,9 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: out
           merge-multiple: true
