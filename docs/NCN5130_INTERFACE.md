@@ -1,6 +1,6 @@
 # NCN5130 – Schnittstellenbeschreibung
 
-Status: **Entwurf v0.1** · Gehört zu `docs/NCN5130_EMULATION_SPEC.md` · Locale: de
+Status: **umgesetzt (`src/ncn5130.cpp`), auf Hardware ungetestet** · Gehört zu `docs/NCN5130_EMULATION_SPEC.md` · Locale: de
 
 Dieses Dokument beschreibt **zwei** Schnittstellen:
 

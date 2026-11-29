@@ -4,9 +4,13 @@ Strukturierte Test-Checkliste zum Verifizieren **aller** Emulator-Funktionen
 auf echter Hardware (Pi Pico 2 / RP2350). Abhaken, was funktioniert; Notizen
 in die letzte Spalte.
 
-> **Wichtiger Hinweis:** Stand der Implementierung ist **build-/statisch
-> verifiziert, aber nicht auf Hardware getestet**. Diese Liste ist genau dazu
-> da, das nachzuholen. Bei Abweichungen die jeweilige Quelle prüfen.
+> **Stand (2026-11):** Auf Hardware getestet ist der KNX-Kernpfad auf dem
+> **Selfbus IO-8x fused** mit **RP2354A (Stepping A2)**: Selfbus-Bootloader
+> per XMODEM hochgeladen, MSA-App mit dem Selfbus-Updater über den KNX-Bus
+> geflasht und mit SB-Project parametrisiert. Die damit abgedeckten Punkte
+> sind unten mit „IO-8x“ abgehakt. Alles andere ist build-/statisch
+> verifiziert, aber nicht auf Hardware getestet. Der **virtuelle NCN5130**
+> ist weiterhin **ungetestet** (Abschnitt N).
 
 **Voraussetzungen / Material**
 
@@ -27,7 +31,7 @@ Legende: ⬜ offen · ✅ ok · ❌ Fehler
 | # | Test | Schritte | Erwartung | Status |
 |---|------|----------|-----------|:------:|
 | A1 | UF2-Flash | Board im BOOTSEL anstecken, `emulator.uf2` kopieren | Board re-enumeriert | ⬜ |
-| A2 | CDC-Ports | Geräte-Manager / `ls /dev/ttyACM*` | bis zu 3 serielle Ports (CLI, GDB, Serial-Adapter) je nach `*_enable`, Default alle 3 | ⬜ |
+| A2 | CDC-Ports | Geräte-Manager / `ls /dev/ttyACM*` | bis zu 4 serielle Ports (CLI, GDB, Serial-Adapter, ISP) je nach `*_enable`, Default alle 4 | ⬜ |
 | A3 | MSC-Volume | Datei-Explorer | Laufwerk `LPC1115EMU` (FAT12) mit `HELP.HTM` + `CONFIG.INI` sichtbar | ⬜ |
 | A4 | CLI-Prompt | Terminal an CLI-CDC, Enter | `emu>`-Prompt | ⬜ |
 | A5 | Status-LED | ohne geladene Firmware | Onboard-LED (GP25) ~1 Hz Heartbeat | ⬜ |
@@ -63,7 +67,7 @@ Legende: ⬜ offen · ✅ ok · ❌ Fehler
 | D3 | Persistenz | `cfg save`, `reboot`, `cfg get isp_baud` | Wert überlebt Neustart | ⬜ |
 | D3b | Unbekannter Key | `cfg set foo 1` | `err: unbekannter Schluessel` | ⬜ |
 | D4 | CONFIG.INI | `CONFIG.INI` mit `pin.0_7=25` aufs Volume, auswerfen, `pinmap show` | Mapping übernommen | ⬜ |
-| D5 | Pinmap-Reset | `pinmap reset` | Default-Tabelle wieder aktiv | ⬜ |
+| D5 | Pinmap-Reset | `pinmap reset`, `pinmap show` | Pinmap leer (keine Default-Belegung) | ⬜ |
 
 ## E — Peripherie mit Selbsttest-Firmware
 
@@ -83,7 +87,7 @@ Jeweils HEX laden (Weg aus Abschnitt C) und `run`.
 
 | # | Test | Vorgehen | Erwartung | Status |
 |---|------|----------|-----------|:------:|
-| F1 | SSP/SPI-Loopback | SSP0 senden, RX lesen | RX == TX (Loopback-Modell) | ⬜ |
+| F1 | SSP/SPI-Loopback | SSP0 ohne Bridge/NCN5130 senden, RX lesen | RX == TX (Loopback-Modell) | ⬜ |
 | F2 | I²C-Bridge | `i2c on <inst 0\|1> <sda> <scl> [hz]`, `reset`, echten Slave anschließen | Slave antwortet (ACK/Daten) | ⬜ |
 | F3 | WWDT-Reset | Firmware mit WDT ohne Feed | Guest-Reset (LED), RP2350 bleibt aktiv | ⬜ |
 | F4 | GPIO-IRQ | Firmware mit `attachInterrupt` (PIOINTn), Flanke an gemapptem GPIO | PIOINTn_IRQHandler feuert | ⬜ |
@@ -178,11 +182,14 @@ Beispiel-HEX aus [../examples](../examples).
 
 | # | Test | Schritte | Erwartung | Status |
 |---|------|----------|-----------|:------:|
-| L1 | Realapp laden | `in16-bim112_…hex` laden, KNX-Pins mappen, `run` | App läuft, kein Fault | ⬜ |
-| L2 | KNX-RX | TP-UART/Transceiver an Bus-Pins, ETS/knxd | Telegramme werden empfangen | ⬜ |
-| L3 | KNX-TX | Schaltbefehl senden | Gerät reagiert / sendet | ⬜ |
+| L1 | Realapp laden | Selfbus-App (z. B. MSA, `in16-bim112`) laden, KNX-Pins mappen, `run` | App läuft, kein Fault | ✅ (IO-8x, 2026-11) |
+| L2 | KNX-RX | TP-UART/Transceiver an Bus-Pins, ETS/knxd/SB-Project | Telegramme werden empfangen | ✅ (IO-8x, 2026-11) |
+| L3 | KNX-TX | Schaltbefehl senden / Download mit SB-Project | Gerät reagiert / sendet (LL-ACK, Antworten) | ✅ (IO-8x, 2026-11) |
+| L3b | Parametrierung | Selfbus-App mit SB-Project/ETS vollständig parametrieren | Download ohne Abbruch | ✅ (IO-8x, 2026-11) |
 | L4 | EEPROM-Persist | Parameter via ETS schreiben, `reset` | Parameter überleben | ⬜ |
-| L5 | OTA-Update | App per KNX in emulierten BL programmieren | neue App startet (Handover) | ⬜ |
+| L5 | OTA-Update | App mit dem Selfbus-Updater per KNX in den emulierten BL programmieren | neue App startet (Handover) | ✅ (IO-8x, 2026-11) |
+
+| L6 | Bootloader per XMODEM | `erase`, `upload` → Selfbus-Bootloader ≥ v1.20 | Bootloader startet, wartet auf Updater | ✅ (IO-8x, 2026-11) |
 
 ## M — Fehleranzeige & Robustheit
 
@@ -196,6 +203,17 @@ Beispiel-HEX aus [../examples](../examples).
 | M6 | IRQ-Dauerlauf | interruptgetriebene Firmware (Timer/KNX) mehrere Minuten laufen lassen | keine Faults durch IRQ-Rückkehr; Zähler steigen | ⬜ |
 | M7 | Re-Eject ohne Änderung | Laufwerk ohne Schreibzugriff erneut auswerfen | **kein** erneutes Laden/Neustart (Inhalts-Hash-Dedup) | ⬜ |
 | M8 | CLI-Änderung bleibt | `pinmap set …`, `cfg save`, dann Laufwerk auswerfen | CLI-Änderung wird **nicht** durch stale CONFIG.INI überschrieben | ⬜ |
+
+## N — Virtueller NCN5130 (ungetestet)
+
+Selbsttest-Firmware: [../test/ncn5130_test](../test/ncn5130_test/README.md).
+
+| # | Test | Schritte | Erwartung | Status |
+|---|------|----------|-----------|:------:|
+| N1 | Aktivieren | `ncn on 0`, `ncn status` | NCN aktiv an SSP0 | ⬜ |
+| N2 | Selbsttest | `ncntest.hex` laden, `run`, `dbg` | Bytes wie in den Testbezeichnungen (Datenblatt Fig. 44–55) | ⬜ |
+| N3 | Loopback | `ncn loopback on`, N2 wiederholen | gesendete Frames erscheinen als Empfangsframes | ⬜ |
+| N4 | Realer KNX-Bus | NCN-Pins an Bus-Transceiver, Telegramm senden/empfangen | Frames auf dem Bus / beim Gast | ⬜ |
 
 ---
 

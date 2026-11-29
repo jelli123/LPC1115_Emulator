@@ -1,6 +1,6 @@
 # Virtueller NCN5130 – Emulations-Spezifikation (Variante B)
 
-Status: **Entwurf v0.1** · Basis: ON-Semi *NCN5130-D* Datenblatt (`docs/NCN5130-D.PDF`,
+Status: **umgesetzt (`src/ncn5130.cpp`), auf Hardware ungetestet** · Basis: ON-Semi *NCN5130-D* Datenblatt (`docs/NCN5130-D.PDF`,
 extrahierter Text: `docs/ncn5130_text.txt`) · Ziel-Plattform: LPC1115-Emulator auf RP2350.
 
 Dieses Dokument spezifiziert einen **voll virtuellen NCN5130** als KNX-Sekundärinterface,
