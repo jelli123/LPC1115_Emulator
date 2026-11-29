@@ -7,7 +7,8 @@ in die letzte Spalte.
 > **Stand (2026-11):** Auf Hardware getestet ist der KNX-Kernpfad auf dem
 > **Selfbus IO-8x fused** mit **RP2354A (Stepping A2)**: Selfbus-Bootloader
 > per XMODEM hochgeladen, MSA-App mit dem Selfbus-Updater über den KNX-Bus
-> geflasht und mit SB-Project parametrisiert. Die damit abgedeckten Punkte
+> geflasht und mit SB-Project parametrisiert; Parameter überleben einen
+> Reset, der I²C-Sensor der MSA läuft über die Bridge. Die damit abgedeckten Punkte
 > sind unten mit „IO-8x“ abgehakt. Alles andere ist build-/statisch
 > verifiziert, aber nicht auf Hardware getestet. Der **virtuelle NCN5130**
 > ist weiterhin **ungetestet** (Abschnitt N).
@@ -88,7 +89,7 @@ Jeweils HEX laden (Weg aus Abschnitt C) und `run`.
 | # | Test | Vorgehen | Erwartung | Status |
 |---|------|----------|-----------|:------:|
 | F1 | SSP/SPI-Loopback | SSP0 ohne Bridge/NCN5130 senden, RX lesen | RX == TX (Loopback-Modell) | ⬜ |
-| F2 | I²C-Bridge | `i2c on <inst 0\|1> <sda> <scl> [hz]`, `reset`, echten Slave anschließen | Slave antwortet (ACK/Daten) | ⬜ |
+| F2 | I²C-Bridge | `i2c on <inst 0\|1> <sda> <scl> [hz]`, `reset`, echten Slave anschließen | Slave antwortet (ACK/Daten) | ✅ (IO-8x, 2026-11), MSA mit Sensor |
 | F3 | WWDT-Reset | Firmware mit WDT ohne Feed | Guest-Reset (LED), RP2350 bleibt aktiv | ⬜ |
 | F4 | GPIO-IRQ | Firmware mit `attachInterrupt` (PIOINTn), Flanke an gemapptem GPIO | PIOINTn_IRQHandler feuert | ⬜ |
 | F4b | Start-Logik | STARTERP0/APRP0 fuer PIO0_x setzen, Flanke anlegen | IRQ 0..11 feuert, STARTSRP0 gesetzt | ⬜ |
@@ -186,7 +187,7 @@ Beispiel-HEX aus [../examples](../examples).
 | L2 | KNX-RX | TP-UART/Transceiver an Bus-Pins, ETS/knxd/SB-Project | Telegramme werden empfangen | ✅ (IO-8x, 2026-11) |
 | L3 | KNX-TX | Schaltbefehl senden / Download mit SB-Project | Gerät reagiert / sendet (LL-ACK, Antworten) | ✅ (IO-8x, 2026-11) |
 | L3b | Parametrierung | Selfbus-App mit SB-Project/ETS vollständig parametrieren | Download ohne Abbruch | ✅ (IO-8x, 2026-11) |
-| L4 | EEPROM-Persist | Parameter via ETS schreiben, `reset` | Parameter überleben | ⬜ |
+| L4 | EEPROM-Persist | Parameter via ETS/SB-Project schreiben, `reset` | Parameter überleben | ✅ (IO-8x, 2026-11) |
 | L5 | OTA-Update | App mit dem Selfbus-Updater per KNX in den emulierten BL programmieren | neue App startet (Handover) | ✅ (IO-8x, 2026-11) |
 
 | L6 | Bootloader per XMODEM | `erase`, `upload` → Selfbus-Bootloader ≥ v1.20 | Bootloader startet, wartet auf Updater | ✅ (IO-8x, 2026-11) |
