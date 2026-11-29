@@ -188,7 +188,7 @@ IRQ-Tabelle: [src/lpc_irqs.h](../src/lpc_irqs.h) (UM10398 Tab. 51).
 | WDT (WWDT)      | ✅     | echtes Timeout, **soft-reset nur des Guests** |
 | ADC             | ✅     | sofortige Wandlung, deterministisches Sample  |
 | SSP0/SSP1       | ✅     | Master; eine SSP als Bridge auf RP-SPI (`spi_bridge_*`) oder virtueller NCN5130, sonst Loopback |
-| I²C0            | ✅     | Master; Bridge auf RP-I²C (`i2c_bridge_*`), ohne Bridge Stub (NAK) |
+| I²C0            | ✅     | Master; LPC-Zustandsmaschine mit SI; Bridge auf RP-I²C (`i2c_bridge_*`), ohne Bridge START + Adress-NAK |
 | PMU/PCON        | ✅     | siehe [§13 Energiemanagement](#13-energiemanagement) |
 | BOD (`BODCTRL`) | ✅     | Register modelliert; `BODRSTENA` → echte RP2350-POWMAN-BOD aktiv |
 | RTC             | ❌     | LPC1115 hat keinen RTC-Block (entfällt)       |
@@ -207,7 +207,7 @@ real-zeit-skalierten CT16/CT32-Capture/Match-Modelle und bleibt korrekt.
 
 ## 8. GDB-Remote-Stub
 
-Auf der GDB-CDC (Instanz-Index dynamisch, siehe §16a), RSP-Subset:
+Auf der GDB-CDC (Instanz-Index dynamisch, siehe §18a), RSP-Subset:
 
 * `g` / `G` / `p` / `P` (Register), `m` / `M` (Memory, nur Flash-Image und Gast-RAM)
 * `c` / `s` (Continue / Step), `?` (hält den Gast an, Stop-Reason), `^C`
@@ -519,7 +519,7 @@ der Gast gerade trapt) und fällt sonst auf einen erzwungenen Core-Reset zurück
 (`halted (forced core reset)`).
 ---
 
-## 16. USB-Mass-Storage-Boot
+## 18. USB-Mass-Storage-Boot
 
 [src/usb_msc.cpp](../src/usb_msc.cpp) stellt eine virtuelle FAT12-
 Diskette über TinyUSB-MSC bereit (LUN 0, 256 KiB). Der Host sieht
@@ -527,7 +527,7 @@ das Volume `LPC1115EMU`. Beim **Eject** (`SCSI START_STOP_UNIT
 load_eject=1, start=0`) parst der Emulator:
 
 * `CONFIG.INI` → `pin.<p>_<n>=<gpio>`, `autostart`, die
-  USB-Schnittstellen-Schalter `cli_enable`/`gdb_enable`/`serial_enable` (§16a)
+  USB-Schnittstellen-Schalter `cli_enable`/`gdb_enable`/`serial_enable` (§18a)
   sowie alle Bridge-Schlüssel. Konfig wird in den Storage-Slot persistiert.
 * `BOOT.HEX` (oder jede `*.HEX`) → Stream-Parser → Firmware-Slot. Nach
   erfolgreichem Flashen wird die HEX-Datei — wie beim RP2350-UF2-Bootloader —
@@ -545,13 +545,13 @@ die geparsten Targets (Firmware-Slot, Konfig-KV) — die sind
 persistent und reichen für Auto-Boot.
 
 Weitere CONFIG.INI-Schlüssel (Auszug, Phase 3): `app_start`, `desc_addr`,
-`autodesc` (siehe §18) sowie `flash_erase=on`/`erase=on`, das den
+`autodesc` (siehe §20) sowie `flash_erase=on`/`erase=on`, das den
 Firmware-Slot **vor** dem Anwenden einer ggf. mitgelieferten `BOOT.HEX`
 komplett löscht. Ohne diesen Schlüssel wird `BOOT.HEX` additiv gemergt.
 
 ---
 
-## 16a. Dynamische USB-Composite-Deskriptoren
+## 18a. Dynamische USB-Composite-Deskriptoren
 
 [src/usb_descriptors.cpp](../src/usb_descriptors.cpp) baut den
 Konfigurations-Deskriptor **zur Bootzeit** (`usb_desc_build()`, aufgerufen von
@@ -590,7 +590,7 @@ Prompt und Tastatureingabe. `status` gibt die aktuelle Zuordnung aus
 
 ---
 
-## 17. Firmware-Slot: additives Laden (Sektor-RMW)
+## 19. Firmware-Slot: additives Laden (Sektor-RMW)
 
 [src/storage.cpp](../src/storage.cpp) verwaltet den 64-KiB-Firmware-Slot.
 Uploads (`upload`, `xmodem`, `BOOT.HEX`) schreiben über
@@ -638,7 +638,7 @@ Program-only.
 
 ---
 
-## 18. Zweistufiger Boot: Bootloader → Applikation + Auto-Descriptor
+## 20. Zweistufiger Boot: Bootloader → Applikation + Auto-Descriptor
 
 Selfbus-Geräte koppeln einen **Bootloader** (ab `0x0000`) mit einer
 **Applikation** (ab `app_start`, Default `0x3000`). Der Bootloader springt
@@ -722,7 +722,7 @@ Zieladresse ist berechnet (`movs`/`lsls`), die Quelle `r3 + (app_start −
 
 ---
 
-## 19. XMODEM-Upload (CLI)
+## 21. XMODEM-Upload (CLI)
 
 [src/xmodem.cpp](../src/xmodem.cpp) implementiert einen **XMODEM-CRC/1K-
 Empfänger**; er ist der einzige serielle Upload-Weg (der frühere HEX-Paste-
@@ -744,7 +744,7 @@ fähigen Terminal (Tera Term, `sx`/`lrzsz`) senden.
 
 ---
 
-## 17. Status-LED (Heartbeat)
+## 22. Status-LED (Heartbeat)
 
 `led.cpp` blendet `emulator::state()` auf die Onboard-LED des Pi Pico 2
 (`PICO_DEFAULT_LED_PIN` = GPIO 25):
@@ -768,7 +768,7 @@ sollte.
 
 ---
 
-## 18. USB-Stack — eigene tusb_config.h, kein `pico_stdio_usb`
+## 23. USB-Stack — eigene tusb_config.h, kein `pico_stdio_usb`
 
 Die SDK-Library `pico_stdio_usb` bringt eine eigene `tusb_config.h`
 mit (`CFG_TUD_CDC=1`, kein MSC), die mit unseren 3×CDC + MSC-
@@ -789,7 +789,7 @@ Mit `lsusb -d cafe:4012 -v` zu prüfen.
 
 ---
 
-## 19. UART-Bridge (CDC#2 ↔ PIO-UART)
+## 24. UART-Bridge (CDC#2 ↔ PIO-UART)
 
 [src/uart_bridge.cpp](../src/uart_bridge.cpp) stellt eine transparente
 serielle Bridge bereit: USB CDC#2 wird bidirektional auf zwei frei
@@ -865,7 +865,7 @@ CLI: `uart start <tx> <rx>`, `uart stop`, `uart status`.
 
 ---
 
-## 20. Timer-Capture/-Match und KNX-Sendetakt
+## 25. Timer-Capture/-Match und KNX-Sendetakt
 
 Der sblib-KNX-Sender verlangt Echtzeit: Der Timer (CT16B1) wird an der
 steigenden Flanke jedes Bits zurückgesetzt, und der Interrupt-Handler muss
@@ -889,6 +889,16 @@ der aktuellen Zeit fest statt sie zwischen Flanken zu zählen. Früher kostete
 ein Bus, der länger als 35,8 min ruhig war, einen Überlauf – danach lagen alle
 Zeitstempel 2³¹ µs zurück, jede Flanke lief über den 5-ms-Notfall-Flush der
 Capture-Queue, und die Firmware empfing nichts mehr (bis zum Neustart).
+
+**Capture-Alarm.** PIO-Capture-Flanken lösen auf Core 1 keinen Interrupt aus;
+abgeholt wurden sie nur bei MMIO-Traps und im SysTick-Shim (≤ 1 ms). Rechnete
+der Gast länger nur im RAM (in16: `userEeprom`-Zugriffe in der Hauptschleife),
+sah die sblib das Startbit bis zu ~0,5 ms zu spät und quittierte nichts mehr.
+Ein freier TIMER0-Alarm (`isr_capture_alarm`, RP-IRQ im ungenutzten LPC-Slot
+PIO0_0..3) prüft die Capture-FIFOs deshalb alle 20 µs. In
+`poll_timed_sources` werden erst die Flanken eingereiht, dann wird
+fortgeschrieben – sonst meldete `ct_advance` den Inter-Char-Timeout mitten im
+Telegramm.
 
 **Match (`match_pulse`, `tmatch_pio`).** Je PWM-Kanal führt `txq[]` höchstens
 zwei an die PIO gegebene Pulse (laufend + wartend), jeweils einer
@@ -941,6 +951,16 @@ die älter als 5 ms ist, wird notfalls am Stück geleert. Während der Gast send
 (`ct_tx_busy`: Puls geplant/laufend, Echo < 500 µs her), bleibt die Queue aus,
 damit das eigene Echo nicht verzögert wird.
 
+**Bus-Handler ohne allgemeines Abtasten.** Solange der injizierte Handler
+eines Timers mit Capture-Eingang läuft (`ct_active_capture_handler`), tastet
+`begin_access` nicht alle Timer und GPIO-Interrupts ab; nur der eigene Timer
+wird vor seinem Fortschreiben in `ct_read_reg`/`ct_write_reg` abgetastet
+(Reihenfolge Flanke vor Match bleibt). Der Capture-Alarm taktet dann nur
+nach, die Host-SysTick-Neuplanung folgt erst beim Rücksprung
+(`ct_note_returned`). Lange Telegramme mit vielen 0-Bits (12-Byte-MemoryWrite)
+ließen den Gast vorher den Bytetakt verlieren; Handler 95 → 77 µs, Injektion
+30 → 15 µs.
+
 **TC-Latenzausgleich.** sblib rechnet beim Startbit „TC lesen → Timer neu
 starten → TC = verstrichene Zeit + 2“. Im Emulator liegen zwischen Lesen und
 Schreiben ~40 µs Traps; schreibt derselbe Handler TC innerhalb von 2 ms nach
@@ -965,8 +985,12 @@ Benutzerhandbuch).
 **Diagnose.** `ct trace <idx> [tx]` zeichnet die Timer-Ereignisse (Capture
 ein/zu, Match, IR-/MR-/MCR-/CCR-/TC-Zugriffe, Inject/Return, TX-Pulse) mit
 0,1-µs-Auflösung auf, mit `tx` erst ab dem ersten Sendepuls; `ct trace` gibt
-sie aus. `stats` zeigt je Timer zusätzlich TC-Ausgleich, Capture-Queue,
-Handlerdauer und Traps je Handler.
+sie aus (Ringpuffer der letzten 64 Ereignisse vor einem fehlenden ACK).
+`ct prof <us> [n] [ct]` startet einen PC-Sampling-Profiler auf Core 1 (TIMER0-
+Alarm als NMI, unterbricht auch Traps und Shim; `ct` = nur im Bus-Handler),
+`ct prof` gibt die Proben als `(Exception << 24) | PC` aus. `stats` zeigt je
+Timer zusätzlich TC-Ausgleich, Capture-Queue, Handlerdauer, Traps je Handler
+und die Handler-Takte je Lauf (gesamt/Traps/Alarm/Shim).
 
 **Messwerte** (RP2350 150 MHz, TPUART2-Emu v0.10, Brücke GP3→GP4): MR0 im
 Mittel 62 µs nach dem Reset geschrieben (max. ~106 µs);

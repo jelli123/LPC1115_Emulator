@@ -98,6 +98,9 @@ Eingabe mit Enter. Befehle sind nicht case-sensitive, Argumente whitespace-getre
 | `help`              | Liste aller Befehle                                  |
 | `version`           | Build-Info, Pico-SDK, Emulator-Rev                   |
 | `stats`             | MMIO-/Fault-/IRQ-Counter                             |
+| `dbg [clear]`       | Gast-Debug-Ausgabe zeigen/löschen                    |
+| `dbg save`          | Debug-Ausgabe als `DEBUG.TXT` aufs Laufwerk          |
+| `dbg auto <sek\|off>` | `DEBUG.TXT` automatisch alle N s aktualisieren     |
 | `reboot`            | RP2350 neu starten                                   |
 | `bootsel`           | RP2350 in den USB-Bootloader (Update per `picotool load` oder UF2) |
 | `reset`             | Gast neu starten (wie Reset-Taste am LPC)            |
@@ -118,19 +121,21 @@ Eingabe mit Enter. Befehle sind nicht case-sensitive, Argumente whitespace-getre
 
 | Befehl                    | Wirkung                                          |
 |---------------------------|--------------------------------------------------|
-| `cfg list`                | alle KV-Paare ausgeben                           |
+| `cfg show`                | alle KV-Paare ausgeben (Alias `list`, `dump`)    |
 | `cfg get <key>`           | einen Wert lesen                                 |
 | `cfg set <key> <value>`   | Wert setzen (sofort wirksam, on/off = 1/0; dauerhaft per `cfg save` oder beim Gast-Stop) |
 | `cfg save`                | RAM-Snapshot in nächsten Sektor schreiben        |
+| `cfg clear`               | alle Einstellungen auf Default zurücksetzen      |
+| `cfg board`               | Board-Profil (`boards/<board>.ini`) setzen + speichern |
 | `pinmap show`             | Tabelle LPC-Pin → RP2350-GPIO                    |
 | `pinmap set <lpc> <rp>`   | Pin zuweisen, danach `cfg save`                  |
-| `pinmap reset`            | Default-Tabelle wiederherstellen                 |
+| `pinmap reset`            | Pinmap leeren (es gibt keine Default-Belegung)   |
 
 ### Debugger / Trace
 
 | Befehl                        | Wirkung                                          |
 |-------------------------------|--------------------------------------------------|
-| `gdb on/off`                  | RSP-Server auf der GDB-CDC ein/aus               |
+| `gdb on/off/status`           | RSP-Server auf der GDB-CDC ein/aus / Zustand     |
 | `bp <addr>`                   | SW-Breakpoint setzen (max. 8)                    |
 | `bp clr <addr>`               | Breakpoint löschen                               |
 | `regs`                        | r0-r15, xPSR, MSP/PSP, CONTROL                   |
@@ -140,6 +145,22 @@ Eingabe mit Enter. Befehle sind nicht case-sensitive, Argumente whitespace-getre
 | `pio capture <pin> <count>`   | Flanken-Logger: Richtung + Abstand in µs, liest den Pin rückwirkungsfrei mit |
 | `gpio <n> [up\|down\|none\|inv\|noinv]` | RP2350-Pin: Funktion, Richtung, Pegel, Pull; Eingang invertieren |
 | `stats` → `TX-Pulse`, `MATn-PIO` | übergebene/verworfene Match-Pulse und Zustand der Sende-PIO |
+| `ct trace <idx> [tx]` / `ct trace` | Timer-Ereignisse aufzeichnen / ausgeben (siehe TECHNICAL §25) |
+| `ct prof <us> [n] [ct]` / `ct prof` | PC-Sampling-Profiler auf Core 1: Probe alle ~`<us>` µs, `n` ≤ 1000 Proben, `ct` = nur im Bus-Handler; ohne Argumente ausgeben |
+
+### ISP, I²C, NCN5130
+
+| Befehl                        | Wirkung                                          |
+|-------------------------------|--------------------------------------------------|
+| `isp [status]`                | ISP-Bootloader anzeigen (Details [Variante E](#variante-e-isp-bootloader-flashmagic-lpc21isp)) |
+| `isp enter [cdc\|uart]` / `isp exit` | ISP starten (Gast stoppt) / beenden, Flash festschreiben, Gast starten |
+| `isp dtr\|autosync\|pins\|usb on\|off`, `isp baud <n>\|auto` | ISP-Optionen |
+| `resetpin on\|off\|status`    | P0_0 (`pin.0_0`) als RESET-Eingang des Gasts     |
+| `i2c on <inst> <sda> <scl> [hz]` | I²C-Bridge auf RP2350-HW (wirkt beim nächsten `reset`) |
+| `i2c off` / `i2c status`      | I²C-Bridge aus / Instanz, Pins, Takt             |
+| `ncn on [ssp] [rx] [tx]` / `ncn off` | virtuellen NCN5130 an SSP0/1 ein/aus      |
+| `ncn loopback on\|off`         | Selbsttest: TX-Frames als RX zurückspiegeln      |
+| `ncn status`                  | NCN-Status und Zähler                            |
 
 ### Serielle Schnittstellen
 
@@ -510,45 +531,20 @@ Wichtig:
 
 ## 5. Pinmap konfigurieren
 
-### Default-Pinmap (ohne CONFIG.INI)
+### Keine Default-Pinmap
 
-Wird keine `config.ini` gefunden (erster Start, nach Factory-Reset via
-`pinmap reset`), werden folgende Zuordnungen aktiv. Die Belegung orientiert
-sich an der physischen Lage am LPC1115-LQFP48-Gehäuse und der Pin-Seite
-des Pico 2:
+Die Pinmap startet **leer**: Kein LPC-Pin ist einem RP2350-GPIO zugeordnet,
+bis er per CONFIG.INI (`pin.<port>_<pin>=<gpio>`) oder `pinmap set`
+zugewiesen wird. Ein automatisches Mapping kollidierte früher mit den
+UART-Pads GP0/GP1. `pinmap reset` leert die Tabelle wieder und speichert das.
 
-| LPC-Pin | Funktion (sblib / Peripherie) | RP2350-GPIO | Pico-2-Pad |
-|---------|-------------------------------|-------------|------------|
-| P0_0    | GPIO / SPI0-MISO              | GP2         | Pin 4      |
-| P0_1    | GPIO / SPI0-MOSI              | GP3         | Pin 5      |
-| P0_2    | GPIO / SPI0-SCK               | GP4         | Pin 6      |
-| P0_3    | GPIO / SPI0-CS                | GP5         | Pin 7      |
-| P0_4    | GPIO / I2C-SCL                | GP6         | Pin 9      |
-| P0_5    | GPIO / I2C-SDA                | GP7         | Pin 10     |
-| P0_6    | GPIO                          | GP8         | Pin 11     |
-| P0_7    | GPIO                          | GP9         | Pin 12     |
-| P0_8    | GPIO                          | GP10        | Pin 14     |
-| P0_9    | GPIO                          | GP11        | Pin 15     |
-| P0_10   | GPIO                          | GP12        | Pin 16     |
-| P0_11   | GPIO                          | GP13        | Pin 17     |
-| P1_0    | GPIO                          | GP14        | Pin 19     |
-| P1_1    | GPIO                          | GP15        | Pin 20     |
-| P1_2    | GPIO                          | GP16        | Pin 21     |
-| P1_3    | GPIO                          | GP17        | Pin 22     |
-| P1_4    | GPIO                          | GP18        | Pin 24     |
-| P1_5    | GPIO                          | GP19        | Pin 25     |
-| P1_6    | GPIO                          | GP20        | Pin 26     |
-| P1_7    | GPIO                          | GP21        | Pin 27     |
-| P1_8    | UART RX (KNX-Bus / TPUART)   | GP1         | Pin 2      |
-| P1_9    | UART TX (KNX-Bus / TPUART)   | GP0         | Pin 1      |
-| P1_10   | GPIO                          | GP22        | Pin 29     |
-| P1_11   | GPIO / ADC                    | GP26        | Pin 31     |
-| P2_0    | GPIO (Status-LED / Prog)      | GP27        | Pin 32     |
-| P2_1    | GPIO / ADC                    | GP28        | Pin 34     |
+Ausnahme: Bei Boards mit eingebettetem Board-Profil (z. B. IO-8x, siehe
+[Abschnitt 7c](#board-profil-default-konfiguration)) gilt dessen Pinmap,
+solange im Flash keine gespeicherte Konfiguration liegt.
 
-> **GP25** (Onboard-LED) ist für die Status-Anzeige reserviert und steht
-> nicht als LPC-Pin zur Verfügung. Port 3 ist im Default nicht gemappt
-> (zu wenige freie GPIOs).
+> **GP25** (Onboard-LED) ist auf dem Pico 2 für die Status-Anzeige reserviert.
+> **GP26..GP29** sind die einzigen ADC-fähigen RP2350A-Pins; eine dem
+> ADC-Kanal zugeordnete Leitung steht nicht zusätzlich als GPIO zur Verfügung.
 
 ### Selfbus-Apps
 
@@ -804,6 +800,10 @@ KNX (`tcap.1=25`, `tmat.1.0=24`), BUS_V (`adc.7=29`), I²C/FRAM (i2c1, GP18/19),
 UART0 auf den ISP-Pads (GP16/17), ISP über ISP_EN (P0_1 → GP23) und
 `autostart=on`. `cfg board` setzt das Profil später wieder und speichert es.
 
+Die Leiterbahnen IO6/IO7 sind auf der RP-Platine wie im LPC-Original
+gekreuzt (X3.8 = IN6 → GP6, X3.9 = IN7 → GP20). Das Profil gleicht das aus:
+Kanal F (IO6) reagiert auf IN6, Kanal G (IO7) auf IN7.
+
 | LPC-Pin | Signal  | RP-GPIO | | LPC-Pin | Signal   | RP-GPIO |
 |---------|---------|---------|-|---------|----------|---------|
 | P3_4    | IO1     | 27      | | P2_0    | PROG     | 2       |
@@ -811,8 +811,8 @@ UART0 auf den ISP-Pads (GP16/17), ISP über ISP_EN (P0_1 → GP23) und
 | P2_5    | IO3     | 26      | | P1_9    | EIB_OUT  | 24 (tmat.1.0) |
 | P0_7    | IO4     | 22      | | P1_11   | BUS_V    | 29 (adc.7) |
 | P3_5    | IO5     | 21      | | P0_4/5  | SCL/SDA  | 19/18 (i2c1) |
-| P2_1    | IO6     | 20      | | P1_7/6  | TXD/RXD  | 16/17 (uart0) |
-| P0_6    | IO7     | 6       | | P0_1    | ISP_EN   | 23 |
+| P2_1    | IO6     | 6       | | P1_7/6  | TXD/RXD  | 16/17 (uart0) |
+| P0_6    | IO7     | 20      | | P0_1    | ISP_EN   | 23 |
 | P2_9    | IO8     | 11      | | RESET   | RUN      | (Hardware-Reset des RP2354) |
 
 ### Konfiguration + LPC-Firmware per SWD: `scripts/mkimage.py`

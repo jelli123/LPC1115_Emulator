@@ -137,21 +137,25 @@ Mapping LPC-Peripherie → IRQ-Index ist zentral in
 | CT16B0/CT16B1    | nutzbar     | 16/17      | Match-IRQ via irq_inject        |
 | CT32B0/CT32B1    | nutzbar     | 18/19      | Match-IRQ via irq_inject        |
 | IOCON            | passive     | -          | nur Schatten-RAM, kein Pinmux-Effekt |
-| SSP0/SSP1        | nutzbar     | 20/14      | Loopback-Modell (RX=TX), RX-IRQ |
+| SSP0/SSP1        | nutzbar     | 20/14      | eine SSP als Bridge auf RP-SPI oder virtueller NCN5130, sonst Loopback (RX=TX); RX-IRQ |
 | I²C0             | nutzbar¹    | 15         | Bridge auf RP2350-HW-I²C (`i2c on`), sonst Stub |
 | ADC              | nutzbar     | 24         | sofortige Wandlung, ADC-IRQ     |
 | WWDT             | nutzbar     | 25         | echtes Timeout, Soft-Reset des Guests |
-| BOD              | TODO        | 26         | nicht modelliert                |
+| BOD              | nutzbar     | 26         | `BODCTRL` modelliert; `BODRSTENA` → RP2350-POWMAN-BOD |
 | GPIO-Interrupts  | nutzbar²    | 28..31     | IS/IBE/IEV/IE/RIS/MIS/IC je Port (PIO_0..3) |
 | Start-Logik      | nutzbar²    | 0..12      | STARTAPRP0/ERP0/SRP0 (PIO0_0..11, PIO1_0) |
 
 ¹ Aktivierung per CLI `i2c on <inst> <sda> <scl> [hz]` (wirkt nach Reset).
-  Ohne Bridge bleibt das alte Stub-Verhalten. Schreib-Adress-ACK wird
-  optimistisch gemeldet; lazy Byte-Reads passen zu Auto-Increment-Slaves.
+  LPC-Zustandsmaschine mit SI wie am Original (Interrupt- und Polling-Modus).
+  Ohne Bridge: START, danach NAK auf die Adresse. Schreib-Adress-ACK wird
+  optimistisch gemeldet; Lesebytes laufen als eine Bus-Transaktion.
 ² Pin-Interrupts werden **synchron** beim nächsten MMIO-Trap des Guests
   abgetastet (`sample_pin_interrupts()` aus `mmio_read8/write8`). Ein
   Programm, das ausschließlich in `WFI` ohne jeden MMIO-Zugriff wartet,
-  kann dadurch nicht aufgeweckt werden — Folge des nativen Core-1-Modells.
+  wird nur mit `wfi_pin_wakeup=on` (opt-in, siehe
+  [TECHNICAL.md §13](docs/TECHNICAL.md#13-energiemanagement)) aufgeweckt.
+  Timer-Capture-Flanken (KNX-Empfang) holt zusätzlich ein TIMER0-Alarm
+  alle 20 µs ab.
 
 ## GDB-Remote-Stub (statt CMSIS-DAP)
 
@@ -261,7 +265,7 @@ Beide sind per Default aktiv; der Software-Pfad (`tcap_pio`/`tmatch_pio=off`)
 taugt nur für langsame Signale. `tmatch_delay` (0..25 µs, Default 20) gibt die
 Match-Pulse fest verzögert aus und verschafft dem Gast-Handler Reserve (KNX:
 MR0 muss < 69 µs nach dem Bit-Reset stehen); Einzelheiten und Messwerte in
-[docs/TECHNICAL.md §20](docs/TECHNICAL.md#20-timer-capture-match-und-knx-sendetakt).
+[docs/TECHNICAL.md §25](docs/TECHNICAL.md#25-timer-capture-match-und-knx-sendetakt).
 
 **RP2350-Erratum E9:** Eingänge mit internem Pull-down können nach einem
 High-Pegel hängen bleiben (liest weiter 1). Für Pull-down-Eingänge einen
@@ -365,6 +369,12 @@ KNX-Bus** in den emulierten Bootloader geschrieben werden (IAP-Pfad).
 | `resetpin on\|off\|status`   | P0_0 als RESET-Eingang des Gasts              |
 | `i2c on <inst> <sda> <scl> [hz]` | I²C-Bridge auf RP2350-HW (wirkt nach Reset)|
 | `i2c off` / `i2c status`      | I²C-Bridge deaktivieren / Zustand             |
+| `ncn on [ssp] [rx] [tx]` / `off` / `loopback on\|off` / `status` | virtueller NCN5130 an SSP0/1 |
+| `ct trace <idx> [tx]` / `ct trace` | Timer-Ereignisse aufzeichnen / ausgeben (Diagnose) |
+| `ct prof <us> [n] [ct]` / `ct prof` | PC-Sampling-Profiler auf Core 1 (Diagnose) |
+
+Vollständige Liste (u. a. `uart`, `cdc`, `dbg`, `bp`, `regs`, `mem`, `pio
+capture`, `gpio`): `help` bzw. [USERGUIDE §3](docs/USERGUIDE.md#3-cli-übersicht-cli-cdc).
 
 ## Sicherheits-Eigenschaften
 
@@ -405,13 +415,17 @@ auskommentierte Optionen). Die Feld- und Abkürzungs-Erklärungen stehen in
 * **Peripherie-Modelle**: GPIO0 (inkl. Eingangspegel), SYSCON, UART0,
   CT16B0/B1, CT32B0/B1, SSP0/SSP1, I²C0 (HW-Bridge), ADC, WWDT sowie
   GPIO-Interrupts (PIO_0..3) und die Start-Logik (IRQ 0..12) sind modelliert (siehe
-  [peripherals.cpp](src/peripherals.cpp)). Noch offen: BOD.
+  [peripherals.cpp](src/peripherals.cpp)), BOD mit echter POWMAN-BOD.
 * **Pin-Interrupts (GPIO/Start-Logik)** werden bei jedem MMIO-Trap und im
-  SysTick-Shim (≤ 1 ms) abgetastet, nicht flankengenau per Hardware-IRQ.
-* **I²C-Bridge**: Schreib-Transaktionen werden gepuffert und beim STOP/
-  Repeated-START geflusht; das Adress-ACK wird währenddessen optimistisch
-  gemeldet. Lese-Transaktionen lesen lazy Byte-für-Byte (passt zu
-  Auto-Increment-Slaves). Nicht hardwarevalidiert in dieser Session.
+  SysTick-Shim (≤ 1 ms) abgetastet, nicht flankengenau per Hardware-IRQ
+  (Timer-Capture-Flanken dagegen spätestens nach 20 µs per Capture-Alarm).
+* **I²C-Bridge**: Jeder Zustandswechsel setzt SI, der nächste Schritt folgt
+  beim Löschen von SI (wie am LPC; die sblib pollt SI ohne Timeout).
+  Schreib-Transaktionen werden gepuffert und beim STOP/Repeated-START
+  geflusht; das Adress-ACK wird währenddessen optimistisch gemeldet, ein NAK
+  erscheint erst beim Flush (als Daten-NAK 0x30). Lesebytes laufen direkt über
+  den RP-Controller als eine Bus-Transaktion (z. B. SHT4x). Host-Test:
+  [test/i2c_model_test](test/i2c_model_test/README.md).
 * **Unbekannte MMIO-Adressen** sind nicht mehr fatal: Schreibzugriffe
   landen in einem generischen Schatten-RAM (kein Watchdog-Reset mehr),
   Rücklesen bleibt konsistent.
