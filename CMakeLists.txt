@@ -35,7 +35,7 @@ if(NOT DEFINED ENV{PICO_SDK_PATH} AND NOT PICO_SDK_PATH)
     FetchContent_Declare(
         pico_sdk
         GIT_REPOSITORY https://github.com/raspberrypi/pico-sdk.git
-        GIT_TAG        2.1.0
+        GIT_TAG        2.2.0
         GIT_SUBMODULES_RECURSE TRUE
     )
     FetchContent_MakeAvailable(pico_sdk)
@@ -117,6 +117,12 @@ endif()
 pico_generate_pio_header(emulator ${CMAKE_CURRENT_LIST_DIR}/src/timer_edge_ts.pio)
 pico_generate_pio_header(emulator ${CMAKE_CURRENT_LIST_DIR}/src/match_pulse.pio)
 
+
+# Versionsstring fuer 'version'/'info' (leer = Default aus cli.cpp).
+set(EMU_VERSION "" CACHE STRING "Emulator-Version, z. B. 0.04 (Release-Workflow: aus dem Tag)")
+if(EMU_VERSION)
+    target_compile_definitions(emulator PRIVATE EMU_VERSION_STR="${EMU_VERSION}")
+endif()
 
 # tusb_config.h aus src/ verwenden statt SDK-Default.
 target_compile_definitions(emulator PRIVATE

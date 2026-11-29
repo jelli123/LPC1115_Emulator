@@ -41,7 +41,11 @@ constexpr std::size_t LINE_MAX = 192;
 
 // Emulator-Versionsnummer (Software-Reife). Wird in 'info' und 'version'
 // angezeigt. Semantik: 0.0x-alpha = fruehe, aktiv entwickelte Vorabstaende.
-constexpr const char* EMU_VERSION = "0.03-alpha";
+// Per CMake ueberschreibbar (-DEMU_VERSION=..., Release-Workflow setzt den Tag).
+#ifndef EMU_VERSION_STR
+#define EMU_VERSION_STR "0.03-alpha"
+#endif
+constexpr const char* EMU_VERSION = EMU_VERSION_STR;
 
 bool hex_writer(uint32_t offset, const uint8_t* data, std::size_t len) {
     return storage::firmware_write(offset, data, len);
