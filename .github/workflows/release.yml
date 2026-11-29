@@ -1,0 +1,119 @@
+# Baut den Emulator fuer alle Boards und veroeffentlicht ein GitHub-Release,
+# sobald ein Tag v* gepusht wird (z. B. git tag v0.04 && git push origin v0.04).
+# Tags mit Bindestrich (v0.04-rc1) werden als Pre-Release markiert.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:        # manuell: nur bauen, Artefakte im Lauf ansehen
+
+permissions:
+  contents: read
+
+env:
+  SDK_VERSION: 2.2.0
+  TOOLCHAIN_VERSION: 14.2.rel1
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - name: pico2
+            board: pico2
+            extra: ""
+          - name: io8-jp7
+            board: selfbus_io8_rp2354
+            extra: "-DEMU_CLI_UART=jp7"
+          - name: io8-jp6
+            board: selfbus_io8_rp2354
+            extra: "-DEMU_CLI_UART=jp6"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version bestimmen
+        id: ver
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then v="${GITHUB_REF_NAME#v}"; else v="$(git rev-parse --short HEAD)-ci"; fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Pakete
+        run: sudo apt-get update && sudo apt-get install -y ninja-build libusb-1.0-0-dev
+
+      - name: Toolchain aus dem Cache
+        id: tc-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/toolchain
+          key: arm-gnu-${{ env.TOOLCHAIN_VERSION }}
+
+      - name: ARM-Toolchain laden
+        if: steps.tc-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/toolchain
+          curl -fsSL "https://developer.arm.com/-/media/Files/downloads/gnu/${TOOLCHAIN_VERSION}/binrel/arm-gnu-toolchain-${TOOLCHAIN_VERSION}-x86_64-arm-none-eabi.tar.xz" \
+            | tar -xJ -C ~/toolchain --strip-components=1
+
+      - name: Pico-SDK aus dem Cache
+        id: sdk-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/pico-sdk
+          key: pico-sdk-${{ env.SDK_VERSION }}
+
+      - name: Pico-SDK laden
+        if: steps.sdk-cache.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch "$SDK_VERSION" https://github.com/raspberrypi/pico-sdk.git ~/pico-sdk
+          git -C ~/pico-sdk submodule update --init --depth 1
+
+      - name: Konfigurieren
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DPICO_SDK_PATH="$HOME/pico-sdk" \
+            -DPICO_TOOLCHAIN_PATH="$HOME/toolchain" \
+            -DPICO_BOARD=${{ matrix.board }} ${{ matrix.extra }} \
+            -DEMU_VERSION="${{ steps.ver.outputs.version }}"
+
+      - name: Bauen
+        run: cmake --build build -j"$(nproc)"
+
+      - name: Dateien sammeln
+        run: |
+          mkdir -p out
+          base="lpc1115-emu-${{ steps.ver.outputs.version }}-${{ matrix.name }}"
+          for ext in uf2 hex elf; do cp "build/emulator.$ext" "out/$base.$ext"; done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: out/*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+
+      - name: Release anlegen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp scripts/mkimage.py out/
+          (cd out && sha256sum * > SHA256SUMS.txt)
+          pre=""; [[ "$GITHUB_REF_NAME" == *-* ]] && pre="--prerelease"
+          gh release create "$GITHUB_REF_NAME" out/* \
+            --title "$GITHUB_REF_NAME" --generate-notes --verify-tag $pre

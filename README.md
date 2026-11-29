@@ -281,7 +281,18 @@ cmake --build build
 Wenn `PICO_SDK_PATH` nicht gesetzt ist, wird das SDK per FetchContent
 gezogen. In dieser Arbeitskopie wird das von der Pico-VS-Code-Erweiterung
 verwaltete **SDK 2.2.0** benutzt; das Build-Artefakt ist `build/emulator.uf2`
-und wird per BOOTSEL aufs Board kopiert.
+und wird per BOOTSEL aufs Board kopiert. `-DEMU_VERSION=<x>` setzt den
+Versionsstring für `version`/`info`.
+
+### Releases
+
+Ein gepushter Tag `v*` (z. B. `git tag v0.04 && git push origin v0.04`) startet
+[.github/workflows/release.yml](.github/workflows/release.yml): Build mit
+SDK 2.2.0 / ARM-GCC 14.2.Rel1 für `pico2`, `io8-jp7` und `io8-jp6`, danach ein
+GitHub-Release mit `.uf2`/`.hex`/`.elf` je Board, `mkimage.py` und
+`SHA256SUMS.txt`. Die Version kommt aus dem Tag (`v0.04` → `0.04`); Tags mit
+Bindestrich (`v0.04-rc1`) werden Pre-Release. Manuell gestartet (Actions →
+Release → Run workflow) wird nur gebaut, ohne Release.
 
 ## Boards ohne USB / Board-Profile
 
