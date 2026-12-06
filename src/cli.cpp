@@ -287,6 +287,8 @@ void cmd_status() {
         std::printf("IRQ-Inject: max-depth=%lu live=%lu\n",
                     static_cast<unsigned long>(irq_inject::inject_depth_max()),
                     static_cast<unsigned long>(irq_inject::inject_depth_live()));
+        if (emulator::c_debugen())
+            std::printf("WARNUNG: DHCSR.C_DEBUGEN gesetzt (Debugger) - Breakpoints halten den Core an\n");
     }
     {
         // CT-Timer-Diagnose: pro Timer Konfiguration + Match-IRQ-Pend-Zaehler.
@@ -1617,6 +1619,7 @@ void run() {
     while (true) {
         usb_stdio_task();
         led::poll();
+        emulator::start_watch_poll();
         gdb_stub::poll();
         swd_target::poll();
         usb_msc::poll();

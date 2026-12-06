@@ -61,6 +61,10 @@ bool guest_reset_pending();
 void request_isp_from_guest();
 // Von Core0 im Hauptloop konsumiert.
 bool guest_isp_pending();
+// DHCSR.C_DEBUGEN von Core1 beim letzten Gaststart (Debugger hat es stehen lassen).
+bool c_debugen();
+// Startueberwachung, zyklisch von Core0 (CLI-Schleife) aufrufen.
+void start_watch_poll();
 // Vom Fault-Handler (Core1) bei nicht-emulierbarem Gast-Fault aufgerufen:
 // Gast in State::Faulted halten statt das Silizium per Watchdog zu rebooten.
 void notify_guest_faulted();

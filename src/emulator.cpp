@@ -66,6 +66,7 @@ std::atomic<uint32_t>        g_shim_last_us{0};   // untere 32 Bit (64-Bit-Atomi
 // relaunchen.
 std::atomic<bool>            g_guest_reset_req{false};
 std::atomic<bool>            g_guest_isp_req{false};
+std::atomic<bool>            g_c_debugen{false};   // Core1: DHCSR.C_DEBUGEN beim Gaststart
 
 // Basis der aktiven Guest-Vektortabelle (0 = noch nicht gesetzt -> load_base).
 // Wird beim Guest-Start auf load_base gesetzt und bei einem Bootloader-
@@ -592,8 +593,21 @@ void core1_main() {
 
         // DebugMonitor aktivieren: BKPT (Software-Breakpoints) und Einzelschritt
         // loesen dann die DebugMonitor-Exception aus statt eines HardFaults.
-        CoreDebug->DEMCR = (CoreDebug->DEMCR & ~CoreDebug_DEMCR_MON_STEP_Msk)
+        // DEMCR vollstaendig setzen: ein Debugger (OpenOCD) hinterlaesst ggf.
+        // Vector-Catch-Bits (VC_*) und loescht MON_EN. Bei gesetztem
+        // DHCSR.C_DEBUGEN hielte dann jeder MMIO-Trap (MemManage) bzw. jedes
+        // BKPT den Core an - der Gast stuende, ohne dass es auffiele.
+        CoreDebug->DEMCR = (CoreDebug->DEMCR & ~(0xFFFu | CoreDebug_DEMCR_MON_STEP_Msk
+                                                 | CoreDebug_DEMCR_MON_PEND_Msk))
                          | CoreDebug_DEMCR_MON_EN_Msk | CoreDebug_DEMCR_TRCENA_Msk;
+        // C_DEBUGEN laesst sich nur ueber den DAP loeschen. Gesetzt (Debugger
+        // war verbunden und hat es nicht zurueckgenommen) halten BKPT/Einzel-
+        // schritt den Core an statt den DebugMonitor auszuloesen.
+        g_c_debugen.store((CoreDebug->DHCSR & CoreDebug_DHCSR_C_DEBUGEN_Msk) != 0u);
+        if (g_c_debugen.load())
+            std::printf("[EMU] WARNUNG: DHCSR.C_DEBUGEN gesetzt (Debugger war verbunden). "
+                        "Breakpoints halten den Core an. Abhilfe: Strom aus/an oder per SWD "
+                        "'mww 0xE000EDF0 0xA05F0000' auf beiden Cores.\n");
         DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;   // Zyklenzaehler fuer Trap-Timing ('stats')
 
         // Sprung in den Gast — kommt nicht zurück.
@@ -620,6 +634,8 @@ void boot_core1() {
 // kommunizieren ueber genau diesen FIFO; wuerde Core0s Lockout-Handler
 // dazwischenfunken, draint er die Handshake-Bytes weg -> Hang. Daher den
 // FIFO-IRQ um Reset+Relaunch herum stilllegen.
+static void start_watch_arm();
+
 void core1_reset_and_relaunch(State target) {
     const bool fifo_irq = irq_is_enabled(SIO_IRQ_FIFO);
     if (fifo_irq) irq_set_enabled(SIO_IRQ_FIFO, false);
@@ -631,9 +647,38 @@ void core1_reset_and_relaunch(State target) {
     boot_core1();
     if (fifo_irq) irq_set_enabled(SIO_IRQ_FIFO, true);
     if (target == State::Running) {
+        start_watch_arm();
         g_state.store(State::Running, std::memory_order_release);
         __asm volatile ("sev");
     }
+}
+
+// Startueberwachung (nur Core0): Ein Debugger-Reset (OpenOCD 'program ...
+// reset') setzt die Cores einzeln zurueck - Core1 erst, nachdem Core0 ihn schon
+// gestartet hat. Er steht dann im Bootrom und wartet auf einen Launch, der nie
+// kommt; frueher half nur 'reboot'. Laeuft der Gast 3 s nach dem Start nicht an
+// (g_pc noch 0), Core1 neu starten (hoechstens zweimal).
+static uint64_t s_watch_t0    = 0;
+static uint32_t s_watch_tries = 0;
+static void start_watch_arm() {
+    g_pc.store(0);
+    s_watch_t0 = time_us_64();
+}
+
+void start_watch_poll() {
+    if (!s_watch_t0) return;
+    if (g_pc.load() != 0u || g_state.load() != State::Running) { s_watch_t0 = 0; s_watch_tries = 0; return; }
+    if (time_us_64() - s_watch_t0 < 3'000'000u) return;
+    s_watch_t0 = 0;
+    if (s_watch_tries >= 2) {
+        std::printf("[EMU] Gast startet nicht (Core1 reagiert nicht) - 'reboot' versuchen\n");
+        s_watch_tries = 0;
+        return;
+    }
+    ++s_watch_tries;
+    std::printf("[EMU] Gast nach 3 s nicht angelaufen (Core1 extern zurueckgesetzt, z. B. "
+                "Debugger-Reset) -> Core1-Neustart\n");
+    core1_reset_and_relaunch(State::Running);
 }
 
 void load_and_start() {
@@ -645,6 +690,7 @@ void load_and_start() {
         std::printf("[EMU] keine Firmware geflashed\n");
         return;
     }
+    start_watch_arm();
     g_state.store(State::Running, std::memory_order_release);
     __asm volatile ("sev");
 }
@@ -681,6 +727,8 @@ void request_isp_from_guest() {
     (void) save_and_disable_interrupts();
     for (;;) __asm volatile ("wfe");         // Core0 stoppt diesen Core
 }
+
+bool c_debugen() { return g_c_debugen.load(); }
 
 bool guest_isp_pending() {
     return g_guest_isp_req.exchange(false, std::memory_order_acq_rel);
