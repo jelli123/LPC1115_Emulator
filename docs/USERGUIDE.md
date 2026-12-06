@@ -845,6 +845,15 @@ Verbindungsfehlern (`cannot read IDR`) die Adaptergeschwindigkeit senken
 * Mit `--hex` wird der **gesamte** 64-KiB-Slot neu geschrieben (inkl. Selfbus-
   User-EEPROM in Sektor 15). Ohne `--hex` bleibt die Firmware unangetastet.
 * Der Config-Bereich (Wear-Leveling) wird nie beschrieben.
+* Nach `program … reset` setzt OpenOCD die Cores einzeln zurück, Core1 auch
+  dann noch, wenn Core0 ihn schon gestartet hat. Läuft der Gast deshalb 3 s nach
+  dem Start nicht an, startet Core0 ihn selbst neu
+  (`[EMU] Gast nach 3 s nicht angelaufen … -> Core1-Neustart`).
+* OpenOCD lässt `DHCSR.C_DEBUGEN` gesetzt. Der Emulator meldet das beim
+  Gaststart und in `stats` (`WARNUNG: DHCSR.C_DEBUGEN gesetzt`); der Bus läuft
+  trotzdem, nur Breakpoints/Einzelschritt (`bp`, `step`) halten dann den
+  ganzen Core an. Abhilfe: Strom aus/an oder per SWD auf beiden Cores
+  `mww 0xE000EDF0 0xA05F0000`.
 * `--flash-size 4M` für Pico-2-Boards; `--uf2` erzeugt dieselben Daten als UF2
   (Family „absolute“) für BOOTSEL/picotool.
 
