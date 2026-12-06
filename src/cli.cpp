@@ -4,6 +4,7 @@
 #include "storage.h"
 #include "hex_parser.h"
 #include "emulator.h"
+#include "vnvic.h"
 #include "peripherals.h"
 #include "gdb_stub.h"
 #include "swd_target.h"
@@ -356,7 +357,15 @@ void cmd_status() {
                             static_cast<unsigned long>(sa[0]), static_cast<unsigned long>(sm[0]),
                             static_cast<unsigned long>(sa[1]), static_cast<unsigned long>(sm[1]),
                             static_cast<unsigned long>(sa[2]), static_cast<unsigned long>(sm[2]));
+                uint32_t h[8], ltn, ltm;
+                peripherals::ct_lat_hist(i, h, ltn, ltm);
+                std::printf("    langes Telegramm ohne ACK auf dem Bus: %lu\n", (unsigned long)peripherals::ct_noack_count());
+                std::printf("    Verteilung <50:%lu 50-:%lu 60-:%lu 70-:%lu 80-:%lu 90-:%lu 100-:%lu >=120:%lu | Puls verspaetet: %lu (max %lu us)\n",
+                            (unsigned long)h[0], (unsigned long)h[1], (unsigned long)h[2], (unsigned long)h[3],
+                            (unsigned long)h[4], (unsigned long)h[5], (unsigned long)h[6], (unsigned long)h[7],
+                            (unsigned long)ltn, (unsigned long)(ltm / 1000u));
             }
+
             for (int m = 0; m < 4; ++m) {
                 uint32_t pc, fifo, po, poe;
                 if (pio_glue::tx_debug(peripherals::ct_tx_handle(i, m), pc, fifo, po, poe))
@@ -902,9 +911,11 @@ void handle_command(char* line) {
                              static_cast<unsigned long>(ms / 1000u));
             return;
         }
-        // Gast-Debug-Ausgabe (ueber die Debug-Bridge gesammelt) dumpen.
-        static char buf[4096];
-        uint32_t nb = debug_bridge::snapshot(buf, sizeof buf);
+        // Gast-Debug-Ausgabe (ueber die Debug-Bridge gesammelt) dumpen. Als
+        // Zwischenpuffer dient der gemeinsame Diagnosepuffer (RAM ist knapp);
+        // ein laufendes 'ct trace <n> ack' wird dabei ueberschrieben.
+        char* const buf = reinterpret_cast<char*>(g_diag_buf);
+        uint32_t nb = debug_bridge::snapshot(buf, sizeof g_diag_buf);
         std::printf("--- dbg (%lu Bytes, gesamt %lu) ---\n",
                     static_cast<unsigned long>(nb),
                     static_cast<unsigned long>(debug_bridge::total_bytes()));

@@ -1313,13 +1313,16 @@ volatile int      g_ct_trace_irq = -1;   // IRQ-Nummer des aufgezeichneten Timer
 volatile bool     g_ct_trace_wait_tx = false;   // erst ab dem ersten Sendepuls aufzeichnen
 volatile bool     g_ct_trace_ring = false;      // Ringpuffer, eingefroren bei fehlendem ACK
 volatile bool     g_ct_trace_frozen = false;
+volatile uint32_t g_ct_post = 0;              // Nachlauf nach dem Ausloesen (Eintraege), dann einfrieren
 uint32_t          g_ct_snap_addr = 0;           // LPC-RAM-Adresse, beim Einfrieren gesichert
 uint8_t           g_ct_snap[192];
-// Kompaktes Telegramm-Log (Ringmodus): nur Ereignisse des laufenden Telegramms,
-// geleert bei jedem Telegrammbeginn, eingefroren bei fehlendem ACK.
+// Kompaktes Ereignis-Log (Ringmodus, ohne IR-Lesen): laeuft durch und friert
+// CT_FL_N/4 Eintraege nach einem fehlenden ACK ein (Wiederholung noch sichtbar).
 struct CtFl { uint16_t t; uint8_t type; uint8_t _r; uint16_t a, b; };
-constexpr uint32_t CT_FL_N = 64;
-CtFl              g_fl[CT_FL_N];
+// Speicher: der gemeinsame CLI-Diagnosepuffer (pio capture / ct prof nicht
+// gleichzeitig mit 'ct trace <n> ack' nutzen) - eigener RAM ist zu knapp.
+constexpr uint32_t CT_FL_N = (sizeof g_diag_buf) / (sizeof(CtFl));
+CtFl* const       g_fl = reinterpret_cast<CtFl*>(g_diag_buf);
 volatile uint32_t g_fl_n = 0;
 inline void __not_in_flash_func(ct_tr)(uint8_t irq, uint8_t type, uint32_t a, uint32_t b) {
     if (static_cast<int>(irq) != g_ct_trace_irq) return;
@@ -1327,12 +1330,13 @@ inline void __not_in_flash_func(ct_tr)(uint8_t irq, uint8_t type, uint32_t a, ui
     const uint32_t n = g_ct_trace_n;
     if (g_ct_trace_ring) {
         if (g_ct_trace_frozen) return;
-        if (type == 1 || type == 6 || type == 7 || type == 9 || type == 10 || type == 11 || type == 12 || type == 13 || type == 14) return;
+        if (type == 6) return;   // IR-Lesen: haeufig und ohne Aussage
         if (type == 9) { a = b & 0xFFFFu; b >>= 16; }
         g_ct_trace_n = n + 1;
         const uint32_t k = g_fl_n;
         // Ring: die letzten CT_FL_N Ereignisse vor dem Einfrieren (fehlendes ACK am Telegrammende)
         g_fl[k % CT_FL_N] = { static_cast<uint16_t>(cyccnt() >> 7), type, 0, static_cast<uint16_t>(a), static_cast<uint16_t>(b) }; g_fl_n = k + 1;
+        if (const uint32_t p = g_ct_post) { g_ct_post = p - 1; if (p == 1) g_ct_trace_frozen = true; }
         return;
     }
     if (n >= CT_TRACE_N) return;
@@ -1429,6 +1433,14 @@ struct CtModel {
     TxPulse  echo_last[4];   // zuletzt beendeter Puls (Echo-Zuordnung)
 };
 CtModel g_ct[4];
+
+// Diagnose des Bus-Timers (nur einer pro Board; alle CT-Modelle zaehlen hierhin).
+struct CtDiag {
+    uint32_t lat_hist[8];      // IRQ->MR0-Write: <50, <60, <70, <80, <90, <100, <120, >=120 Ticks
+    uint32_t tx_late_n, tx_late_max_ns;   // Pulse, deren geplanter Beginn beim Planen schon vorbei war
+    uint32_t noack_n;          // langes Telegramm, danach > 2,5 ms kein Zeichen (kein ACK auf dem Bus)
+};
+CtDiag g_ctd;
 
 // Diagnose fuer den ct_advance-Hang: wie oft der Underflow-Schutz (last_us>now)
 // gegriffen hat + groesster je berechneter Tick-Wert. Via 'uart status'/CLI
@@ -1537,6 +1549,11 @@ int64_t __not_in_flash_func(tx_counts)(const CtModel& c, uint64_t ns) {
 
 bool __not_in_flash_func(tx_emit_rel)(CtModel& c, int m, uint64_t ref, const TxPulse& p) {
     const uint64_t start = (p.start > ref) ? p.start : ref;   // verspaetet: sofort
+    if (p.start < ref) {
+        const uint64_t late = ref - p.start;
+        ++g_ctd.tx_late_n;
+        if (late > g_ctd.tx_late_max_ns) g_ctd.tx_late_max_ns = static_cast<uint32_t>(late < 0xFFFF'FFFFull ? late : 0xFFFF'FFFFull);
+    }
     if (p.end <= start) { ++c.dbg_tx_skip[2]; return false; }
     const int64_t d = tx_counts(c, start - ref) - 6;
     const int64_t w = tx_counts(c, p.end - start) - 2;
@@ -1692,7 +1709,12 @@ void __not_in_flash_func(ct_tx_schedule)(CtModel& c, int m) {
     if (c.txn[m] >= 2) { ++c.dbg_tx_skip[3]; return; }
     const uint64_t ref = c.txn[m] ? c.txq[m][c.txn[m] - 1].end : now_ns;
     if (p.end <= ref) { ++c.dbg_tx_skip[2]; return; }
-    if (p.start < ref) p.start = ref;
+    if (p.start < ref) {   // verspaetet: Puls beginnt sofort
+        const uint64_t late = ref - p.start;
+        ++g_ctd.tx_late_n;
+        if (late > g_ctd.tx_late_max_ns) g_ctd.tx_late_max_ns = static_cast<uint32_t>(late < 0xFFFF'FFFFull ? late : 0xFFFF'FFFFull);
+        p.start = ref;
+    }
     if (tx_emit_rel(c, m, ref, p)) c.txq[m][c.txn[m]++] = p;
 }
 
@@ -2093,18 +2115,29 @@ void __not_in_flash_func(ct_sample_capture_pio)(CtModel& c) {
             // Telegrammgrenze: > 1 ms Ruhe. Erwartet war ein ACK (langes fremdes
             // Telegramm), aber seit dessen Ende kein eigener Sendepuls -> zaehlen.
             if (t_edge - c.ma_last > 1000u) {
+                // Das ACK beginnt 15 Bitzeiten (1,56 ms) nach dem Telegrammende. Kommt
+                // nach einem langen fremden Telegramm laenger als 2,5 ms nichts, hat
+                // niemand quittiert (unabhaengig davon, ob der Gast Pulse plante).
+                if (c.ma_falls >= 30 && t_edge - c.ma_last > 2500u) {
+                    ++g_ctd.noack_n;
+                    if (g_ct_trace_ring && !g_ct_trace_frozen && !g_ct_post && static_cast<int>(c.irq_num) == g_ct_trace_irq) {
+                        ct_tr(c.irq_num, 18, static_cast<uint32_t>(t_edge - c.ma_last), c.ma_falls);
+                        g_ct_post = CT_FL_N / 4;   // Wiederholungen noch mitschneiden
+                        if (g_ct_snap_addr >= 0x1000'0000u && g_ct_snap_addr + sizeof g_ct_snap <= 0x1000'0000u + emulator::LPC_GUEST_RAM_SIZE)
+                            std::memcpy(g_ct_snap, reinterpret_cast<const uint8_t*>(emulator::guest_ram_base() + (g_ct_snap_addr - 0x1000'0000u)), sizeof g_ct_snap);
+                    }
+                }
                 if (c.ma_check && !c.ma_tx_after) {
                     ++c.ma_missing;
-                    if (g_ct_trace_ring && !g_ct_trace_frozen && static_cast<int>(c.irq_num) == g_ct_trace_irq) {
+                    if (g_ct_trace_ring && !g_ct_trace_frozen && !g_ct_post && static_cast<int>(c.irq_num) == g_ct_trace_irq) {
                         ct_tr(c.irq_num, 18, static_cast<uint32_t>(t_edge - c.ma_last), c.ma_falls);
-                        g_ct_trace_frozen = true;
+                        g_ct_post = CT_FL_N / 4;   // Wiederholungen noch mitschneiden
                         if (g_ct_snap_addr >= 0x1000'0000u && g_ct_snap_addr + sizeof g_ct_snap <= 0x1000'0000u + emulator::LPC_GUEST_RAM_SIZE)
                             std::memcpy(g_ct_snap, reinterpret_cast<const uint8_t*>(emulator::guest_ram_base() + (g_ct_snap_addr - 0x1000'0000u)), sizeof g_ct_snap);
                         else if (g_ct_snap_addr >= 0x2000'0000u && g_ct_snap_addr + sizeof g_ct_snap <= 0x2008'2000u)
                             std::memcpy(g_ct_snap, reinterpret_cast<const uint8_t*>(g_ct_snap_addr), sizeof g_ct_snap);   // Gast-Heap im RP-SRAM
                     }
                 }
-                if (g_ct_trace_ring && !g_ct_trace_frozen) g_fl_n = 0;
                 c.ma_check = c.ma_falls >= 30 && !c.ma_tx_frame;
                 if (c.ma_check) ++c.ma_frames;
                 c.ma_falls = 0; c.ma_tx_frame = false; c.ma_tx_after = false;
@@ -2189,6 +2222,11 @@ void __not_in_flash_func(ct_note_latency)(CtModel& c) {
     c.lat_last = c.tc;                        // Ticks seit dem Periodenreset
     c.lat_sum += c.tc; ++c.lat_n;
     if (c.tc > c.lat_max) c.lat_max = c.tc;
+    {
+        const uint32_t t = c.tc;
+        const uint32_t b = t < 50u ? 0u : t < 100u ? (t - 40u) / 10u : t < 120u ? 6u : 7u;
+        ++g_ctd.lat_hist[b];
+    }
     const uint64_t now = fast_time_us();
     const uint32_t since_pend = static_cast<uint32_t>(now - c.lat_t_pend);
     const uint32_t det = (c.tc > since_pend) ? c.tc - since_pend : 0u;   // Reset -> Erkennung
@@ -3952,6 +3990,13 @@ void ct_lat_debug(int idx, uint32_t& n, uint32_t& avg, uint32_t& max, uint32_t& 
     avg = c.lat_n ? static_cast<uint32_t>(c.lat_sum / c.lat_n) : 0u;
 }
 
+uint32_t ct_noack_count() { return g_ctd.noack_n; }
+
+void ct_lat_hist(int, uint32_t hist[8], uint32_t& late_n, uint32_t& late_max_ns) {
+    for (int i = 0; i < 8; ++i) hist[i] = g_ctd.lat_hist[i];
+    late_n = g_ctd.tx_late_n; late_max_ns = g_ctd.tx_late_max_ns;
+}
+
 void ct_lat_split(int idx, uint32_t avg[3], uint32_t max[3]) {
     const CtModel& c = g_ct[idx & 3];
     const uint32_t n = c.lat_n ? c.lat_n : 1u;
@@ -4001,7 +4046,7 @@ void ct_tccomp_debug(int idx, uint32_t& n, uint32_t& last) {
 void ct_trace_snap(uint32_t lpc_addr) { g_ct_snap_addr = lpc_addr; }
 void ct_trace_start(int idx, bool wait_tx, bool ring) {
     g_ct_trace_irq = -1; g_ct_trace_n = 0; g_ct_trace_wait_tx = wait_tx;
-    g_ct_trace_ring = ring; g_ct_trace_frozen = false; g_fl_n = 0;
+    g_ct_trace_ring = ring; g_ct_trace_frozen = false; g_ct_post = 0; g_fl_n = 0;
     g_ct_trace_irq = g_ct[idx & 3].irq_num;
 }
 void ct_ack_debug(int idx, uint32_t& frames, uint32_t& missing, uint32_t& def_drop) {
@@ -4048,11 +4093,13 @@ void ct_trace_dump() {
         std::printf("-- Telegramm-Log (t in us, cap-zu: CR0 / Flanke-us)\n");
         const uint32_t first = fn > CT_FL_N ? fn - CT_FL_N : 0u;
         if (first) std::printf("-- (die ersten %lu Ereignisse des Telegramms verdraengt)\n", static_cast<unsigned long>(first));
-        const uint32_t f0 = g_fl[first % CT_FL_N].t;
+        uint32_t t_us = 0;
+        uint16_t prev = g_fl[first % CT_FL_N].t;
         for (uint32_t i = first; i < fn; ++i) {
             const CtFl& e = g_fl[i % CT_FL_N];
-            const uint32_t dt = (static_cast<uint32_t>(static_cast<uint16_t>(e.t - f0)) * 128u) / 150u;
-            std::printf("%6lu %-10s %04x %04x\n", static_cast<unsigned long>(dt), nm[e.type < 20 ? e.type : 0], e.a, e.b);
+            t_us += (static_cast<uint32_t>(static_cast<uint16_t>(e.t - prev)) * 128u) / 150u;
+            prev = e.t;
+            std::printf("%6lu %-10s %04x %04x\n", static_cast<unsigned long>(t_us), nm[e.type < 20 ? e.type : 0], e.a, e.b);
             if ((i & 31) == 31) sleep_ms(20);
         }
         g_fl_n = 0;

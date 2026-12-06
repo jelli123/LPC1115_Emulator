@@ -154,7 +154,9 @@ void ct_advance_debug(uint32_t& underflow_guards, uint64_t& max_ticks);
 void ct_tx_debug(int idx, uint32_t& emitted, uint32_t skip[4]);
 int  ct_tx_handle(int idx, int m);
 // Verspaetung (TC-Ticks) des ersten MR0-Writes nach Reset-Match mit IRQ.
-void ct_lat_split(int idx, uint32_t avg[3], uint32_t max[3]);   // Erkennung/Injektion/Handler [us]
+void ct_lat_split(int idx, uint32_t avg[3], uint32_t max[3]);
+uint32_t ct_noack_count();   // lange fremde Telegramme ohne ACK danach (Bus)
+void ct_lat_hist(int idx, uint32_t hist[8], uint32_t& late_n, uint32_t& late_max_ns);   // Histogramm IRQ->MR0, verspaetete Pulse   // Erkennung/Injektion/Handler [us]
 void ct_note_injected(uint8_t irq);
 void ct_note_returned(int irq);
 void ct_trace_start(int idx, bool wait_tx, bool ring = false);
