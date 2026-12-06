@@ -442,6 +442,7 @@ void core1_main() {
         g_start_count.fetch_add(1, std::memory_order_relaxed);   // Diagnose: Gast-Starts
 
         // Wie ein echter LPC-Reset: Peripherie-Register und vNVIC zuruecksetzen.
+        peripherals::set_guest_vectors_active(false);   // VTOR = SDK-Tabelle
         peripherals::guest_reset();
         vnvic::reset();
 
@@ -566,6 +567,7 @@ void core1_main() {
         SCB->VTOR = load_base;
         __DSB(); __ISB();
         peripherals::capture_alarm_install(dst);   // PIO-Capture zeitnah abholen
+        peripherals::set_guest_vectors_active(true);
 
         // Aktive Vektortabelle = Anfang des Images (Bootloader bzw. direkt
         // geflashte Applikation). Ein evtl. spaeterer Handover stellt das um.

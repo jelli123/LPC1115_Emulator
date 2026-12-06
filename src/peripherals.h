@@ -79,6 +79,9 @@ bool capture_armed();
 // (Details in peripherals.cpp). Traegt den Handler in die uebergebene Gast-
 // Vektortabelle ein und gibt den IRQ auf dem aufrufenden Core frei.
 void capture_alarm_install(uint32_t* vtable);
+// Core1: Gast-Vektortabelle aktiv (true) bzw. noch SDK-Tabelle (false). Solange
+// false, bleibt der Host-SysTick aus.
+void set_guest_vectors_active(bool on);
 void prof_start(uint32_t period_us, uint32_t n, bool ct_only);   // PC-Sampling-Profiler Core1 (Diagnose)
 void ct_hdl_cyc(int idx, uint32_t out[4]);   // mittlere Takte je Handlerlauf: gesamt/Trap/Alarm/Shim
 

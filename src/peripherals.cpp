@@ -457,8 +457,17 @@ uint64_t next_ct_irq_deadline_us();
 // SysTick+TICKINT nutzt ODER ein CT-Match-Interrupt aussteht; sonst gestoppt
 // (reines MMIO-Polling treibt das Advance dann selbst).
 uint32_t s_cyc_per_us = 0;   // clk_sys-Takte je us (von systick_program_hw gesetzt)
+// Host-SysTick erst scharf schalten, wenn Core1 die Gast-Vektortabelle (mit
+// dem SysTick-Shim in Slot 15) aktiv hat. Beim (Neu)start ruft guest_reset()
+// reset() -> systick_program_hw(), solange VTOR noch auf die SDK-Tabelle zeigt
+// und die CT-Modelle noch den alten Zustand tragen (z. B. 2-us-Periode): der
+// SysTick feuerte dann in den SDK-Standardhandler (BKPT) - mit C_DEBUGEN haelt
+// Core1 an, sonst HardFault. Der Gast startete nie, nur 'reboot' half.
+volatile bool g_host_vectors_ok = false;
+
 void __not_in_flash_func(systick_program_hw)() {
     if (get_core_num() != 1u) return;   // SysTick ist per-Core; nur Core1 relevant
+    if (!g_host_vectors_ok) { systick_hw->csr = 0u; return; }
     const uint64_t now = fast_time_us();
     const bool guest_en  = (g_systick.csr & SYST_CSR_ENABLE) && (g_systick.rvr != 0u);
     const bool guest_irq = guest_en && (g_systick.csr & SYST_CSR_TICKINT);
@@ -4154,6 +4163,10 @@ void uart0_init_debug(uint32_t& init_enter, uint32_t& init_exit) {
 // Vom Host-SysTick-Shim (emulator.cpp) genutzt: programmiert den realen Core1-
 // SysTick auf den naechsten Deadline (adaptiver "HW-Alarm").
 void __not_in_flash_func(systick_hw_rearm)() { systick_program_hw(); }
+void set_guest_vectors_active(bool on) {
+    g_host_vectors_ok = on;
+    if (get_core_num() == 1u) { if (on) systick_program_hw(); else systick_hw->csr = 0u; }
+}
 
 // Capture-Alarm (s. isr_capture_alarm) in eine Gast-Vektortabelle eintragen und
 // auf dem aufrufenden Core (Core1) freigeben. Loader und Handover rufen das mit
