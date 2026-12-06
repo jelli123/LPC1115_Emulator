@@ -13,6 +13,7 @@ std::atomic<uint32_t> g_ispr{0};
 std::atomic<uint32_t> g_iabr{0};
 std::atomic<bool>     g_primask{false};
 uint8_t               g_ipr[32]{};
+uint32_t              g_shpr3 = 0;   // SHPR3 (0xE000ED20): Bits 31:24 = SysTick-Prioritaet
 
 uint32_t __not_in_flash_func(read32)(uint32_t aligned) {
     switch (aligned) {
@@ -21,6 +22,7 @@ uint32_t __not_in_flash_func(read32)(uint32_t aligned) {
         case 0xE000'E200: return g_ispr.load();          // ISPR
         case 0xE000'E280: return g_ispr.load();          // ICPR (read = ISPR)
         case 0xE000'E300: return g_iabr.load();          // IABR
+        case 0xE000'ED20: return g_shpr3;                // SHPR3
         default:
             if (aligned >= 0xE000'E400 && aligned < 0xE000'E420) {
                 uint32_t base = (aligned - 0xE000'E400);
@@ -39,6 +41,7 @@ void __not_in_flash_func(write32)(uint32_t aligned, uint32_t v) {
         case 0xE000'E180: g_iser.fetch_and(~v); break;    // ICER: write 1 to clear
         case 0xE000'E200: g_ispr.fetch_or(v);  break;     // ISPR
         case 0xE000'E280: g_ispr.fetch_and(~v); break;    // ICPR
+        case 0xE000'ED20: g_shpr3 = v & 0xC0C0'0000u; break;  // SHPR3 (PendSV/SysTick, 2 Bit)
         default:
             if (aligned >= 0xE000'E400 && aligned < 0xE000'E420) {
                 uint32_t base = (aligned - 0xE000'E400);
@@ -80,7 +83,9 @@ void collect(uint32_t addr, uint8_t v) {
 
 } // namespace
 
-bool __not_in_flash_func(is_nvic_addr)(uint32_t addr) { return addr >= NVIC_BASE && addr < NVIC_END; }
+bool __not_in_flash_func(is_nvic_addr)(uint32_t addr) {
+    return (addr >= NVIC_BASE && addr < NVIC_END) || (addr >= 0xE000'ED20u && addr < 0xE000'ED24u);
+}
 
 uint8_t __not_in_flash_func(read8)(uint32_t addr) {
     uint32_t v = read32(addr & ~3u);
@@ -101,6 +106,8 @@ bool __not_in_flash_func(irq_pending)() {
 uint8_t __not_in_flash_func(priority)(uint8_t lpc_irq) {
     return (lpc_irq < 32) ? static_cast<uint8_t>(g_ipr[lpc_irq] >> 6) : 3u;
 }
+
+uint8_t __not_in_flash_func(systick_priority)() { return static_cast<uint8_t>(g_shpr3 >> 30); }
 
 uint8_t __not_in_flash_func(next_pending_irq)() {
     uint32_t mask = g_iser.load() & g_ispr.load();
@@ -138,6 +145,7 @@ Snapshot snapshot() {
 void reset() {
     g_iser.store(0); g_ispr.store(0); g_iabr.store(0);
     g_primask.store(false);
+    g_shpr3 = 0;
     std::memset(g_ipr, 0, sizeof g_ipr);
     g_wc = {0,{0,0,0,0},0};
 }

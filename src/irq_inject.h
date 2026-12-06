@@ -61,6 +61,8 @@ bool can_inject_now();
 // LPC-IRQ-Nummer des gerade laufenden (innersten) injizierten Handlers, -1 wenn
 // keiner laeuft (bzw. SysTick).
 int active_irq();
+// Laeuft der Handler dieses IRQ auf irgendeiner Ebene (auch unterbrochen)?
+bool in_service(int irq);
 
 // Injektions-Verschachtelungstiefe auf 0 zuruecksetzen. MUSS bei jedem Gast-
 // (Neu)start gerufen werden: nach einem fatalen Fault innerhalb eines injizierten

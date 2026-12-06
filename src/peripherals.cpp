@@ -2043,7 +2043,7 @@ void __not_in_flash_func(ct_cap_deliver)(CtModel& c) {
     const uint64_t oldest = c.capq_n ? c.capq[0] : c.def_t;
     const bool stale = fast_time_us() - oldest > 5000u;
     if (!stale) {
-        if (irq_inject::active_irq() == static_cast<int>(c.irq_num)) return;
+        if (irq_inject::in_service(static_cast<int>(c.irq_num))) return;   // auch wenn unterbrochen
         if (c.ir & c.ir_unseen & (1u << 4)) return;      // voriges Capture noch ungelesen
         if (c.ir & c.ir_unseen & 0xFu) return;           // Match-Flag noch ungelesen (resetFlags loeschte sonst das Capture)
     }
@@ -2219,6 +2219,23 @@ static void __noinline __not_in_flash_func(ct_drop_deferred)(CtModel& c, uint32_
     ct_tr(c.irq_num, 19, bits, c.ir_deferred);
 }
 
+// MRm-Schreibzugriff. Traf der Timer den ALTEN Wert nach dem letzten IR-Lesen
+// und schreibt der Handler denselben Wert neu (sblib: MR2 = Bitperiode, je Bit
+// erneut gesetzt), waere der Treffer am LPC genauso erfolgt - nur kam der
+// Schreibzugriff im Emulator spaeter. Er zaehlt dann als Ereignis der neuen
+// Periode (ir_fresh), damit resetFlags() am Handlerende ihn nicht loescht.
+// Sonst ging der Periodeninterrupt verloren, MR0 blieb stehen und die PWM gab
+// einen zusaetzlichen Puls aus: der Rest des Zeichens lag ein Bit zu spaet.
+template <class P>
+static inline void __not_in_flash_func(ct_mr_write)(CtModel& c, uint32_t k, P& patch, bool word) {
+    const uint32_t bit = 1u << k;
+    const uint32_t old = c.mr[k];
+    patch(c.mr[k]);
+    if (word && c.mr[k] == old && (c.ir & c.ir_unseen & bit)) c.ir_fresh |= bit;   // nur ganze Woerter (STR)
+    ct_drop_deferred(c, bit);
+    c.mr_fresh |= bit;
+}
+
 void __not_in_flash_func(ct_write_reg)(uint32_t idx, uint32_t reg, uint32_t val, uint32_t mask) {
     CtModel& c = g_ct[idx];
     if (c.adv_epoch != g_trap_epoch) {
@@ -2301,10 +2318,10 @@ void __not_in_flash_func(ct_write_reg)(uint32_t idx, uint32_t reg, uint32_t val,
         case 0x0C: patch(c.pre); break;
         case 0x10: patch(c.pc);    break;
         case 0x14: patch(c.mcr); ct_tr(c.irq_num, 10, c.mcr, c.tc); break;
-        case 0x18: patch(c.mr[0]); ct_drop_deferred(c, 1u); c.mr_fresh |= 1u; if (mask & 0xFF00'0000u) ct_note_latency(c); ct_tr(c.irq_num, 17, c.mr[0], c.tc); break;
-        case 0x1C: patch(c.mr[1]); ct_drop_deferred(c, 2u); c.mr_fresh |= 2u; break;
-        case 0x20: patch(c.mr[2]); ct_drop_deferred(c, 4u); c.mr_fresh |= 4u; ct_tr(c.irq_num, 9, 2, c.mr[2] | (c.tc << 16)); break;
-        case 0x24: patch(c.mr[3]); ct_drop_deferred(c, 8u); c.mr_fresh |= 8u; break;
+        case 0x18: ct_mr_write(c, 0, patch, mask == 0xFFFF'FFFFu); if (mask & 0xFF00'0000u) ct_note_latency(c); ct_tr(c.irq_num, 17, c.mr[0], c.tc); break;
+        case 0x1C: ct_mr_write(c, 1, patch, mask == 0xFFFF'FFFFu); break;
+        case 0x20: ct_mr_write(c, 2, patch, mask == 0xFFFF'FFFFu); ct_tr(c.irq_num, 9, 2, c.mr[2] | (c.tc << 16)); break;
+        case 0x24: ct_mr_write(c, 3, patch, mask == 0xFFFF'FFFFu); break;
         case 0x28: patch(c.ccr); ct_tr(c.irq_num, 13, c.ccr, c.tc); break;
         case 0x2C: /* CR0 read-only */ break;
         case 0x3C: {

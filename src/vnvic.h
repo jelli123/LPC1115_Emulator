@@ -14,6 +14,7 @@ namespace vnvic {
 constexpr uint32_t NVIC_BASE = 0xE000'E100;
 constexpr uint32_t NVIC_END  = 0xE000'E500;
 
+// NVIC-Bereich plus SHPR3 (0xE000ED20, SysTick-/PendSV-Prioritaet).
 bool is_nvic_addr(uint32_t addr);
 
 uint8_t  read8 (uint32_t addr);
@@ -33,6 +34,10 @@ uint8_t  next_pending_irq();
 void     clear_pending(uint8_t lpc_irq);
 // Prioritaet eines IRQ (LPC111x: 2 Bit, 0 = hoechste .. 3 = niedrigste).
 uint8_t  priority(uint8_t lpc_irq);
+// SysTick-Prioritaet aus dem SHPR3-Schatten (0..3; Reset 0). CMSIS
+// SysTick_Config() setzt sie auf 3: der SysTick unterbricht dann keinen
+// IRQ-Handler (z. B. den sblib-Bus-Timer mit Prioritaet 0).
+uint8_t  systick_priority();
 
 // PRIMASK-Schatten (opt-in via config::primask_shadow). Der Gast laeuft
 // unprivilegiert, daher ignoriert die M33-Hardware CPSID/CPSIE. Werden diese

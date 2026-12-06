@@ -88,7 +88,6 @@ std::atomic<bool> g_systick_pending{false};
 // den Bus-Timer auf die hoechste, UART auf eine niedrige Prioritaet).
 constexpr int MAX_DEPTH = 8;
 constexpr uint8_t PRIO_THREAD = 0xFF;   // kein Handler aktiv
-constexpr uint8_t PRIO_SYSTICK = 0;     // injizierter SysTick: nicht unterbrechbar
 int g_inject_depth = 0;
 uint8_t g_active_prio[MAX_DEPTH];
 int8_t  g_active_irq[MAX_DEPTH];        // LPC-IRQ-Nummer je Ebene (-1 = SysTick)
@@ -141,8 +140,11 @@ int8_t __not_in_flash_func(take_next_irq)() {
 
 // Liegt ein IRQ an, der den laufenden Kontext unterbrechen darf?
 bool __not_in_flash_func(preempting_irq_pending)() {
+    if (g_inject_depth >= MAX_DEPTH) return false;
+    if (g_systick_pending.load(std::memory_order_relaxed)
+        && vnvic::systick_priority() < current_prio()) return true;
     const uint8_t n = vnvic::next_pending_irq();
-    return n != 0xFF && g_inject_depth < MAX_DEPTH && vnvic::priority(n) < current_prio();
+    return n != 0xFF && vnvic::priority(n) < current_prio();
 }
 
 } // namespace
@@ -196,15 +198,27 @@ extern "C" void __not_in_flash_func(pendsv_inject_c)(uint32_t* r4_r11) {
     // im vNVIC pending und feuert beim Verlassen (CPSIE -> erneutes PendSV).
     if (vnvic::primask()) return;
 
-    // SysTick-Exception hat Vorrang (hoehere Exception-Prioritaet als IRQs) und
-    // wird ueber denselben Frame-Mechanismus injiziert. Handler = Gast-vtable[15].
-    if (g_systick_pending.exchange(false, std::memory_order_acq_rel)) {
-        // vtable[15] zeigt auf den Host-Shim; der eigentliche Gast-Handler ist gemerkt.
-        uint32_t h = emulator::guest_systick_handler();
-        if ((h & ~1u) == 0u) h = reinterpret_cast<uint32_t*>(emulator::vtable_base())[15];
-        if (h != 0u && (h & ~1u) != 0u && g_inject_depth < MAX_DEPTH) {
-            inject_frame(h, PRIO_SYSTICK, -1);
-            return;   // ein Frame pro PendSV-Lauf; IRQs folgen beim naechsten
+    // SysTick-Exception: bei gleicher Prioritaet vor den IRQs (kleinere
+    // Exception-Nummer), ueber denselben Frame-Mechanismus. Handler = Gast-
+    // vtable[15]. Wie im M0-NVIC nur, wenn seine Prioritaet (SHPR3) den laufenden Handler
+    // unterbrechen darf und kein hoeher priorisierter IRQ wartet. Frueher
+    // unterbrach der SysTick jeden injizierten Handler - auch den sblib-Bus-
+    // Timer (Prioritaet 0, SysTick 3): Flanken wurden dann mitten im Bus-
+    // Handler zugestellt, dessen abschliessendes IR-Loeschen das Capture
+    // verwarf (falsch empfangenes Bit, Pruefsummenfehler, kein ACK).
+    if (g_systick_pending.load(std::memory_order_acquire)) {
+        const uint8_t sp = vnvic::systick_priority();
+        const uint8_t n = vnvic::next_pending_irq();
+        if (sp < current_prio() && g_inject_depth < MAX_DEPTH
+            && (n == 0xFF || vnvic::priority(n) >= sp)) {
+            g_systick_pending.store(false, std::memory_order_release);
+            // vtable[15] zeigt auf den Host-Shim; der eigentliche Gast-Handler ist gemerkt.
+            uint32_t h = emulator::guest_systick_handler();
+            if ((h & ~1u) == 0u) h = reinterpret_cast<uint32_t*>(emulator::vtable_base())[15];
+            if (h != 0u && (h & ~1u) != 0u) {
+                inject_frame(h, sp, -1);
+                return;   // ein Frame pro PendSV-Lauf; IRQs folgen beim naechsten
+            }
         }
     }
 
@@ -252,6 +266,13 @@ uint32_t inject_depth_max() {
 uint32_t inject_depth_live() {
     int d = g_inject_depth;
     return d < 0 ? 0u : static_cast<uint32_t>(d);
+}
+
+bool __not_in_flash_func(in_service)(int irq) {
+    const int d = g_inject_depth < MAX_DEPTH ? g_inject_depth : MAX_DEPTH;
+    for (int i = 0; i < d; ++i)
+        if (g_active_irq[i] == irq) return true;
+    return false;
 }
 
 int __not_in_flash_func(active_irq)() {
