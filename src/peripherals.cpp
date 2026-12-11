@@ -1422,6 +1422,10 @@ struct CtModel {
     uint8_t  capq_n;
     uint8_t  capq_peak;        // Diagnose: groesste Tiefe
     uint32_t capq_queued, capq_drop, capq_flush;
+    // Zeitpunkt (fast_time_us), zu dem zuletzt ein Capture nach CR0 zugestellt
+    // wurde. Bis CAP_VIEW_US danach liest der Gast den CAP0-Pin per GPIODATA
+    // als Pegel NACH dieser Flanke (s. ct_cap_pin_view).
+    uint64_t cap_deliv_us;
     // Verlauf der Zaehler-Konfiguration (TC/TCR/PR/MCR/MR-Schreibzugriffe): CR0
     // einer verzoegert zugestellten Flanke wird mit der Konfiguration ZUM
     // Flankenzeitpunkt berechnet. Frueher galt die aktuelle - hatte der Handler
@@ -2016,7 +2020,7 @@ void __not_in_flash_func(ct_sample_capture_sw)(CtModel& c) {
     c.cap_last = level;
     if ((rising && rise_arm) || (falling && fall_arm)) {
         ct_advance(c);                 // TC auf "jetzt" bringen
-        c.cr0 = c.tc;
+        c.cr0 = c.tc; c.cap_deliv_us = fast_time_us();
         c.ir |= (1u << 4);             // CR0-Capture-Interrupt-Flag
         if (c.ccr & 0x4u) irq_inject::pend(c.irq_num);  // CAP0I
     }
@@ -2080,7 +2084,7 @@ void __not_in_flash_func(ct_cap_deliver)(CtModel& c) {
     }
     if (stale) {
         ++c.capq_flush; ct_tr(c.irq_num, 15, c.capq_n, c.ir_deferred);
-        if (c.capq_n) { c.cr0 = ct_tc_at(c, c.capq[c.capq_n - 1]); c.ir |= (1u << 4); c.ir_unseen |= (1u << 4); }
+        if (c.capq_n) { c.cr0 = ct_tc_at(c, c.capq[c.capq_n - 1]); c.cap_deliv_us = fast_time_us(); c.ir |= (1u << 4); c.ir_unseen |= (1u << 4); }
         c.capq_n = 0;
         c.ir |= c.ir_deferred; c.ir_unseen |= c.ir_deferred; c.ir_fresh |= c.ir_deferred & c.mr_fresh;
         c.ir_deferred = 0;
@@ -2091,7 +2095,7 @@ void __not_in_flash_func(ct_cap_deliver)(CtModel& c) {
         const uint64_t t = c.capq[0];
         for (uint8_t i = 1; i < c.capq_n; ++i) c.capq[i - 1] = c.capq[i];
         --c.capq_n;
-        c.cr0 = ct_tc_at(c, t);
+        c.cr0 = ct_tc_at(c, t); c.cap_deliv_us = fast_time_us();
         c.ir |= (1u << 4); c.ir_unseen |= (1u << 4);
         ct_tr(c.irq_num, 2, c.cr0, g_ct_trace_ring ? static_cast<uint32_t>(t) : c.tc);
         if (c.ccr & 0x4u) irq_inject::pend(c.irq_num);
@@ -2169,6 +2173,7 @@ void __not_in_flash_func(ct_sample_capture_pio)(CtModel& c) {
         if (!advanced) { ct_advance(c); advanced = true; }
         if ((c.ir & c.ir_unseen & (1u << 4)) && !own) ++c.cap_overrun;
         c.cr0 = ct_tc_at(c, own ? t_edge - dly : t_edge);
+        if (!own) c.cap_deliv_us = fast_time_us();
         c.ir |= (1u << 4);
         c.ir_unseen |= (1u << 4);
         // Latenzausgleich: das eigene Echo loest keinen eigenen Interrupt
@@ -3420,6 +3425,60 @@ LiveMap g_live_buf[2]{};
 volatile uint32_t g_live_idx = 0;     // aktiver Puffer (Core1 liest nur diesen)
 uint32_t g_live_built_us = 0;
 
+// LPC-Pins der Timer-Capture-/Match-Funktionen (UM10398 Tab. "Pin description"),
+// Index = CT16B0, CT16B1, CT32B0, CT32B1; 0xFF = Funktion nicht vorhanden.
+constexpr uint8_t NO_PIN = 0xFFu;
+constexpr uint8_t CT_CAP0_LPC[4] = {
+    lpc_pin_idx(0, 2), lpc_pin_idx(1, 8), lpc_pin_idx(1, 5), lpc_pin_idx(1, 0) };
+constexpr uint8_t CT_MAT_LPC[4][4] = {
+    { lpc_pin_idx(0, 8), lpc_pin_idx(0, 9), lpc_pin_idx(0, 10), NO_PIN },
+    { lpc_pin_idx(1, 9), lpc_pin_idx(1, 10), NO_PIN, NO_PIN },
+    { lpc_pin_idx(1, 6), lpc_pin_idx(1, 7), lpc_pin_idx(0, 1), lpc_pin_idx(0, 11) },
+    { lpc_pin_idx(1, 1), lpc_pin_idx(1, 2), lpc_pin_idx(1, 3), lpc_pin_idx(1, 4) },
+};
+
+// RP-GPIO, dessen Pegel ein GPIODATA-Lesezugriff auf einen Capture-/Match-Pin
+// liefern muss. Am LPC zeigt GPIODATA den Pin-Pegel unabhaengig von der IOCON-
+// Funktion. Frueher lieferte P1_8 (EIB_IN = CT16B1_CAP0) nur den Schattenwert:
+// sblibs Spike-Filter im Timer-IRQ (wartet auf "Pin high ODER TC+3") kam dann
+// nur noch ueber den TC heraus und hing fuer immer, sobald der TC stand
+// (Timer aus bzw. MR2=1 mit Reset -> TC 0/1).
+int bridge_readback_gpio(uint8_t lpc) {
+    for (int t = 0; t < 4; ++t) {
+        if (CT_CAP0_LPC[t] == lpc && config::ct_capture_pin(t) >= 0)
+            return config::ct_capture_pin(t);
+        for (int m = 0; m < 4; ++m)
+            if (CT_MAT_LPC[t][m] == lpc && config::ct_match_pin(t, m) >= 0)
+                return config::ct_match_pin(t, m);
+    }
+    return -1;
+}
+
+// GPIODATA-Sicht auf die CAP0-Pins. Der Gast-Handler laeuft im Emulator
+// einige 10 us (mit Capture-Queue bis ms) nach der Flanke. Laese er den Pin
+// dann live, waere ein 35-us-KNX-Bit oft schon vorbei und sblibs Spike-Filter
+// ("Pin wieder high, bevor TC um 3 weiter ist" -> Stoerung) verwuerfe das Bit.
+// Daher: bis CAP_VIEW_US nach dem Zustellen eines Captures den Pegel NACH der
+// erfassten Flanke melden (fallend -> low, wie die fruehere Schattensicht),
+// danach den echten Pegel. So endet der Spike-Filter auch dann, wenn der TC
+// nicht mehr um 3 weiterkommt (Timer aus / MR2=1 mit Reset), spaetestens
+// CAP_VIEW_US nach der letzten Zustellung, sobald der Bus ruht (high).
+constexpr uint64_t CAP_VIEW_US = 1000u;
+
+inline uint32_t __not_in_flash_func(ct_cap_pin_view)(uint32_t port, uint32_t data) {
+    for (int t = 0; t < 4; ++t) {
+        const CtModel& c = g_ct[t];
+        if (c.cap_pin < 0) continue;
+        const uint8_t lpc = CT_CAP0_LPC[t];
+        if (lpc / 12u != port) continue;
+        if (fast_time_us() - c.cap_deliv_us >= CAP_VIEW_US) continue;
+        const uint32_t bit = 1u << (lpc % 12u);
+        const bool rise_only = (c.ccr & 0x3u) == 0x1u;
+        data = rise_only ? (data | bit) : (data & ~bit);
+    }
+    return data;
+}
+
 void live_map_build(LiveMap& lm) {
     const auto& pm = config::pin_map();
     for (uint32_t port = 0; port < 4; ++port) {
@@ -3429,6 +3488,9 @@ void live_map_build(LiveMap& lm) {
             int g = (lpc < config::LPC_PIN_COUNT) ? pm.lpc_to_rp[lpc] : -1;
             if (g >= 0 && bridge_owns_gpio(g)) g = -1;
             lm.any[port * 12u + pin] = static_cast<int8_t>(g);
+            // Capture-/Match-Pin der Bridge: nur lesen (any bleibt -1, das
+            // GPIO-Modell treibt das Pad nie).
+            if (g < 0) g = bridge_readback_gpio(lpc);
             if (g < 0) continue;
             lm.pin[port][k] = pin; lm.gpio[port][k] = static_cast<uint8_t>(g); ++k;
         }
@@ -3451,7 +3513,7 @@ void __not_in_flash_func(gpio_live_all)(uint32_t live[4]) {
             const uint32_t lvl = static_cast<uint32_t>((in >> g_live.gpio[port][k]) & 1u);
             data = (data & ~(1u << pin)) | (lvl << pin);
         }
-        live[port] = data;
+        live[port] = data;   // Interrupt-Flanken: echter Pegel
     }
 }
 
@@ -3484,7 +3546,7 @@ uint32_t __not_in_flash_func(gpio_live_port_data)(uint32_t port) {
         const uint32_t lvl = static_cast<uint32_t>((in >> g_live.gpio[port][k]) & 1u);
         data = (data & ~(1u << pin)) | (lvl << pin);
     }
-    return data;
+    return ct_cap_pin_view(port, data);
 }
 
 // Wird bei jedem MMIO-Trap aufgerufen: liest echte Eingänge, erkennt Flanken
