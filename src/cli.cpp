@@ -44,7 +44,7 @@ constexpr std::size_t LINE_MAX = 192;
 // angezeigt. Semantik: 0.0x-alpha = fruehe, aktiv entwickelte Vorabstaende.
 // Per CMake ueberschreibbar (-DEMU_VERSION=..., Release-Workflow setzt den Tag).
 #ifndef EMU_VERSION_STR
-#define EMU_VERSION_STR "0.05-beta"
+#define EMU_VERSION_STR "0.06-beta"
 #endif
 constexpr const char* EMU_VERSION = EMU_VERSION_STR;
 
