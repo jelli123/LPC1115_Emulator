@@ -166,6 +166,7 @@ void ct_trace_start(int idx, bool wait_tx, bool ring = false);
 void ct_trace_snap(uint32_t lpc_addr);
 void ct_ack_debug(int idx, uint32_t& frames, uint32_t& missing, uint32_t& def_drop);
 void ct_tccomp_debug(int idx, uint32_t& n, uint32_t& last);
+void ct_startbit_debug(int idx, uint32_t& hold, uint32_t& pull);
 void ct_trace_dump();
 void ct_capq_debug(int idx, uint32_t& queued, uint32_t& peak, uint32_t& drop, uint32_t& flush, uint32_t& deferred);
 void ct_rx_debug(int idx, uint32_t& cap_n, uint32_t& overrun, uint32_t& hn, uint32_t& havg, uint32_t& hmax, uint32_t& tavg, uint32_t& tmax);

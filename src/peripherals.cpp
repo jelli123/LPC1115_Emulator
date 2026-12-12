@@ -1444,6 +1444,14 @@ struct CtModel {
     uint32_t def_n;            // Diagnose: Anzahl zurueckgehaltener Matches
     uint8_t  txn[4];
     TxPulse  echo_last[4];   // zuletzt beendeter Puls (Echo-Zuordnung)
+    // Startbit-Entscheidung (s. ct_tx_startbit_assist): fremde Flanke vor dem
+    // eigenen Telegrammbeginn. tx_hold: Startpuls zurueckgezogen, bis der Gast
+    // CR0 gelesen und seinen Handler beendet hat. cr0_keep: CR0 der fremden
+    // Flanke nicht vom eigenen Echo ueberschreiben lassen, bis der Gast es liest.
+    uint8_t  tx_hold;
+    bool     cr0_keep;
+    uint64_t tx_hold_us, keep_us;
+    uint32_t sb_hold_n, sb_pull_n;
 };
 CtModel g_ct[4];
 
@@ -1625,6 +1633,10 @@ void __not_in_flash_func(ct_tx_park)(CtModel& c, int m) {
 
 void __not_in_flash_func(ct_tx_schedule)(CtModel& c, int m) {
     if (m < 0 || m > 3 || c.mat_pin[m] < 0) return;
+    if (c.tx_hold & (1u << m)) {   // Startpuls zurueckgezogen: Gast entscheidet noch
+        if (fast_time_us() - c.tx_hold_us < 2000u) return;
+        c.tx_hold &= static_cast<uint8_t>(~(1u << m));
+    }
     const bool pwm = config::tmatch_pio() && (c.pwmc & (1u << static_cast<uint32_t>(m)));
 
     uint32_t reset_ch = 4;
@@ -1736,6 +1748,67 @@ void __not_in_flash_func(ct_tx_schedule_all)(CtModel& c) {
         if ((c.pwmc & (1u << static_cast<uint32_t>(m))) || c.tx_handle[m] >= 0) {
             ct_tx_schedule(c, m);
         }
+}
+
+// Fremde fallende Flanke kurz vor dem eigenen Telegrammbeginn (Arbitrierung:
+// zwei Geraete antworten gleichzeitig). Die sblib vergleicht im Startbit-
+// Interrupt CR0 mit ihrem PWM-Match: liegt die fremde Flanke mehr als
+// STARTBIT_OFFSET_MIN (30 us) davor, zieht sie zurueck und empfaengt; sonst
+// synchronisiert sie sich (Puls sofort, Ende = Flanke + 35 us). Am LPC laeuft
+// das ~5 us nach der Flanke - im Emulator erst nach ~60 us, und der in der PIO
+// geplante Startpuls (dazu um tmatch_delay verschoben) ging vorher hinaus:
+// 40-70 us versetzt zum anderen Sender, die Arbitrierung scheiterte, und das
+// eigene Echo ueberschrieb CR0, sodass der Gast das ganze Telegramm sendete.
+// Hier wird die Entscheidung des Gasts zeitgerecht vorweggenommen:
+//   - Abstand > 30 us: Startpuls zurueckziehen, bis der Gast entschieden hat
+//     (er setzt MR auf 0xFFFF; sonst wird der Puls danach verspaetet geplant).
+//   - Abstand <= 30 us: Puls sofort beginnen; der Gast setzt danach nur das Ende.
+// In beiden Faellen behaelt CR0 die fremde Flanke, bis der Gast sie liest.
+namespace {
+constexpr uint64_t SB_OFFSET_NS = 30'500u;     // sblib STARTBIT_OFFSET_MIN + 1/2 Tick
+constexpr uint64_t SB_FRAME_GAP_NS = 2'000'000u;   // kein eigener Puls davor: Telegrammbeginn
+}
+
+void __not_in_flash_func(ct_tx_startbit_assist)(CtModel& c, uint64_t t_e) {
+    if (!config::tmatch_pio()) return;
+    const uint64_t now_us = fast_time_us();
+    const uint64_t now_ns = now_us * 1000u;
+    const uint64_t te_ns  = t_e * 1000u;
+    const uint64_t dly_ns = static_cast<uint64_t>(config::tmatch_delay_us()) * 1000u;
+    for (int m = 0; m < 4; ++m) {
+        if (c.tx_handle[m] < 0 || !c.txn[m]) continue;
+        while (c.txn[m] && c.txq[m][0].end <= now_ns) {          // vorbei
+            c.echo_last[m] = c.txq[m][0];
+            c.txq[m][0] = c.txq[m][1]; --c.txn[m];
+        }
+        if (!c.txn[m]) continue;
+        TxPulse& p = c.txq[m][0];
+        if (p.start <= now_ns + 3000u) continue;                  // beginnt schon
+        if (c.echo_last[m].end && c.echo_last[m].end + SB_FRAME_GAP_NS > p.start) continue;   // im Telegramm
+        if (te_ns + dly_ns >= p.start) continue;                  // Flanke nach unserem Startbit (Gast-Zeit)
+        // Kurzer Stoerpuls (schon wieder high): den filtert die sblib selbst aus.
+        if (c.cap_pin >= 0 && gpio_get(static_cast<uint>(c.cap_pin)) && now_us < t_e + 30u) continue;
+        const uint64_t off = p.start - dly_ns - te_ns;            // Abstand in Gast-Zeit
+        c.cr0_keep = true; c.keep_us = now_us;
+        if (off > SB_OFFSET_NS) {
+            c.txn[m] = 0;
+            pio_glue::tx_rebuild_begin(c.tx_handle[m], false);
+            pio_glue::tx_rebuild_end(c.tx_handle[m]);
+            c.tx_hold |= static_cast<uint8_t>(1u << m); c.tx_hold_us = now_us;
+            ++c.sb_hold_n;
+            ct_tr(c.irq_num, 20, static_cast<uint32_t>(off), 1);
+        } else {
+            TxPulse q = p;
+            q.start = now_ns;
+            pio_glue::tx_rebuild_begin(c.tx_handle[m], false);
+            const bool ok = tx_emit_rel(c, m, now_ns, q);
+            pio_glue::tx_rebuild_end(c.tx_handle[m]);
+            c.txq[m][0] = q;
+            c.txn[m] = ok ? 1 : 0;
+            ++c.sb_pull_n;
+            ct_tr(c.irq_num, 20, static_cast<uint32_t>(off), 2);
+        }
+    }
 }
 
 uint32_t __not_in_flash_func(ct_idx_for)(uint32_t addr) {
@@ -2160,6 +2233,7 @@ void __not_in_flash_func(ct_sample_capture_pio)(CtModel& c) {
         if (!((level && rise_arm) || (!level && fall_arm))) continue;
         const uint32_t dly = config::tmatch_delay_us();
         const bool own = dly && ct_is_own_echo(c, t_edge);
+        if (!own && !level && (c.ccr & 0x4u)) ct_tx_startbit_assist(c, t_edge);
         ++c.cap_n;
         if (!own && (c.ccr & 0x4u) && (c.capq_n || !ct_tx_busy(c, t_edge))) {
             ct_tr(c.irq_num, 1, static_cast<uint32_t>(t_edge), c.capq_n);
@@ -2172,6 +2246,8 @@ void __not_in_flash_func(ct_sample_capture_pio)(CtModel& c) {
         // Eigenes Echo bzw. Capture ohne Interrupt: direkt (wie bisher).
         if (!advanced) { ct_advance(c); advanced = true; }
         if ((c.ir & c.ir_unseen & (1u << 4)) && !own) ++c.cap_overrun;
+        // Fremde Startbit-Flanke noch ungelesen: das eigene Echo laesst CR0 stehen.
+        if (own && c.cr0_keep && fast_time_us() - c.keep_us < 2000u) { c.ir |= (1u << 4); continue; }
         c.cr0 = ct_tc_at(c, own ? t_edge - dly : t_edge);
         if (!own) c.cap_deliv_us = fast_time_us();
         c.ir |= (1u << 4);
@@ -2219,7 +2295,7 @@ uint32_t __not_in_flash_func(ct_read_reg)(uint32_t idx, uint32_t reg) {
         case 0x20: return c.mr[2];
         case 0x24: return c.mr[3];
         case 0x28: return c.ccr;
-        case 0x2C: return c.cr0;
+        case 0x2C: c.cr0_keep = false; return c.cr0;
         case 0x3C: return c.emr;
         case 0x74: return c.pwmc;
         default:   return 0;
@@ -4102,6 +4178,9 @@ void __not_in_flash_func(ct_note_returned)(int irq) {
         c.hdl_traps += t; if (t > c.hdl_traps_max) c.hdl_traps_max = t;
         if (c.cap_pin >= 0) ct_sample_capture(c);   // im Handler nur teilweise abgetastet
         if (c.capq_n || c.ir_deferred) { ct_advance(c); ct_cap_deliver(c); }
+        // Startpuls zurueckgezogen und der Gast hat CR0 gelesen: jetzt nach seiner
+        // Entscheidung planen (MR = 0xFFFF -> kein Puls, sonst verspaetet).
+        if (c.tx_hold && !c.cr0_keep) { c.tx_hold = 0; ct_advance(c); ct_tx_schedule_all(c); }
         if (g_ct_dl_dirty) { g_ct_dl_dirty = false; systick_program_hw(); }
     }
 }
@@ -4109,6 +4188,9 @@ void __not_in_flash_func(ct_note_returned)(int irq) {
 void ct_capq_debug(int idx, uint32_t& queued, uint32_t& peak, uint32_t& drop, uint32_t& flush, uint32_t& deferred) {
     const CtModel& c = g_ct[idx & 3];
     queued = c.capq_queued; peak = c.capq_peak; drop = c.capq_drop; flush = c.capq_flush; deferred = c.def_n;
+}
+void ct_startbit_debug(int idx, uint32_t& hold, uint32_t& pull) {
+    const CtModel& c = g_ct[idx & 3]; hold = c.sb_hold_n; pull = c.sb_pull_n;
 }
 void ct_tccomp_debug(int idx, uint32_t& n, uint32_t& last) {
     const CtModel& c = g_ct[idx & 3]; n = c.tc_comp_n; last = c.tc_comp_last;
@@ -4148,13 +4230,13 @@ void ct_trace_dump() {
             }
         }
     }
-    static const char* nm[20] = {"?","cap-ein","cap-zu","match-hold","match-nach","match","IR-rd","IR-wr",
-                                 "TC-wr","MR2-wr","MCR-wr","inject","return","CCR-wr","TCR-wr","flush","tx-puls","MR0-wr","ACK-fehlt","match-weg"};
+    static const char* nm[21] = {"?","cap-ein","cap-zu","match-hold","match-nach","match","IR-rd","IR-wr",
+                                 "TC-wr","MR2-wr","MCR-wr","inject","return","CCR-wr","TCR-wr","flush","tx-puls","MR0-wr","ACK-fehlt","match-weg","startbit"};
     const uint32_t t0 = n ? g_ct_trace[0].t : 0;
     for (uint32_t i = 0; i < n; ++i) {
         const CtTrace& e = g_ct_trace[i];
         const uint32_t dt = (e.t - t0) / 15u;   // 0.1 us bei 150 MHz
-        std::printf("%6lu.%lu %-10s %08lx %08lx\n", static_cast<unsigned long>(dt / 10u), static_cast<unsigned long>(dt % 10u), nm[e.type < 20 ? e.type : 0],
+        std::printf("%6lu.%lu %-10s %08lx %08lx\n", static_cast<unsigned long>(dt / 10u), static_cast<unsigned long>(dt % 10u), nm[e.type < 21 ? e.type : 0],
                     static_cast<unsigned long>(e.a), static_cast<unsigned long>(e.b));
         if ((i & 31) == 31) sleep_ms(20);   // UART-Puffer nicht ueberlaufen lassen
     }
@@ -4170,7 +4252,7 @@ void ct_trace_dump() {
             const CtFl& e = g_fl[i % CT_FL_N];
             t_us += (static_cast<uint32_t>(static_cast<uint16_t>(e.t - prev)) * 128u) / 150u;
             prev = e.t;
-            std::printf("%6lu %-10s %04x %04x\n", static_cast<unsigned long>(t_us), nm[e.type < 20 ? e.type : 0], e.a, e.b);
+            std::printf("%6lu %-10s %04x %04x\n", static_cast<unsigned long>(t_us), nm[e.type < 21 ? e.type : 0], e.a, e.b);
             if ((i & 31) == 31) sleep_ms(20);
         }
         g_fl_n = 0;

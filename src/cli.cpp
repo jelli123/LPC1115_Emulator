@@ -327,6 +327,9 @@ void cmd_status() {
                 uint32_t maf, mam, mdd; peripherals::ct_ack_debug(i, maf, mam, mdd);
                 if (maf) std::printf("  ACK erwartet (fremde Telegramme): %lu | ohne eigenen Sendepuls: %lu\n",
                                      static_cast<unsigned long>(maf), static_cast<unsigned long>(mam));
+                { uint32_t sbh, sbp; peripherals::ct_startbit_debug(i, sbh, sbp);
+                  if (sbh || sbp) std::printf("  Startbit fremd davor: zurueckgezogen=%lu synchronisiert=%lu\n",
+                                              static_cast<unsigned long>(sbh), static_cast<unsigned long>(sbp)); }
                 if (tcn) std::printf("  TC-Latenzausgleich: n=%lu letzt=+%lu Ticks\n",
                                      static_cast<unsigned long>(tcn), static_cast<unsigned long>(tcl));
                 if (qq || qm)
