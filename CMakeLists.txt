@@ -125,17 +125,25 @@ if(EMU_VERSION)
 endif()
 
 # Systemtakt des RP2350 (MHz). Hoeher = kuerzere Trap-/Handler-Latenz des Gasts.
-# 150 = SDK-Default; 200 ohne, 250 mit angehobener Kernspannung (1,2 V).
-set(EMU_SYS_CLK_MHZ "150" CACHE STRING "RP2350-Systemtakt in MHz (150, 200, 250)")
+# 150 = SDK-Default. EMU_SYS_VREG setzt die Kernspannung (z. B. 1_10, 1_20; leer =
+# Default 1,10 V). Flash-QSPI laeuft mit clk_sys/3 (300 MHz -> 100 MHz).
+set(EMU_SYS_CLK_MHZ "150" CACHE STRING "RP2350-Systemtakt in MHz (150, 200, 250, 300)")
+set(EMU_SYS_VREG "" CACHE STRING "Kernspannung VREG_VOLTAGE_<x>, z. B. 1_20 (leer = Default)")
 if(EMU_SYS_CLK_MHZ STREQUAL "200")
     target_compile_definitions(emulator PRIVATE SYS_CLK_MHZ=200
         PLL_SYS_VCO_FREQ_HZ=1200000000 PLL_SYS_POSTDIV1=6 PLL_SYS_POSTDIV2=1)
 elseif(EMU_SYS_CLK_MHZ STREQUAL "250")
     target_compile_definitions(emulator PRIVATE SYS_CLK_MHZ=250
-        PLL_SYS_VCO_FREQ_HZ=1500000000 PLL_SYS_POSTDIV1=6 PLL_SYS_POSTDIV2=1
-        SYS_CLK_VREG_VOLTAGE_AUTO_ADJUST=1 SYS_CLK_VREG_VOLTAGE_MIN=VREG_VOLTAGE_1_20)
+        PLL_SYS_VCO_FREQ_HZ=1500000000 PLL_SYS_POSTDIV1=6 PLL_SYS_POSTDIV2=1)
+elseif(EMU_SYS_CLK_MHZ STREQUAL "300")
+    target_compile_definitions(emulator PRIVATE SYS_CLK_MHZ=300
+        PLL_SYS_VCO_FREQ_HZ=1500000000 PLL_SYS_POSTDIV1=5 PLL_SYS_POSTDIV2=1)
 elseif(NOT EMU_SYS_CLK_MHZ STREQUAL "150")
-    message(FATAL_ERROR "EMU_SYS_CLK_MHZ: nur 150, 200 oder 250")
+    message(FATAL_ERROR "EMU_SYS_CLK_MHZ: nur 150, 200, 250 oder 300")
+endif()
+if(EMU_SYS_VREG)
+    target_compile_definitions(emulator PRIVATE SYS_CLK_VREG_VOLTAGE_AUTO_ADJUST=1
+        SYS_CLK_VREG_VOLTAGE_MIN=VREG_VOLTAGE_${EMU_SYS_VREG})
 endif()
 
 # tusb_config.h aus src/ verwenden statt SDK-Default.
