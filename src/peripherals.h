@@ -36,6 +36,10 @@ void i2c_bridge_reinit();
 // config (analog zu i2c_bridge_reinit, nach dem Einlesen von CONFIG.INI).
 void spi_bridge_reinit();
 void adc_bridge_reinit();
+// Chiptemperatur-Ueberwachung (Core0-Loop): misst ~1x/s den internen Sensor.
+void temp_poll();
+// Aktuell/Min/Max in 1/10 °C; false, solange noch nicht gemessen.
+bool chip_temp(int32_t& cur, int32_t& mn, int32_t& mx);
 void ct_bridge_reinit();
 void ncn_bridge_reinit();
 

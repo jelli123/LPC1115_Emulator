@@ -2672,11 +2672,24 @@ AdcModel g_adc{};
 bool     g_adc_ready        = false;   // Bridge initialisiert?
 uint32_t g_adc_gpio_inited  = 0;       // Bitmaske: GPIO je Kanal schon init'd
 
+// ADC wird von Core1 (Gast-Bridge, Trap-Kontext) und Core0 (Temperatur-
+// Ueberwachung) benutzt -> kurzer Hardware-Spinlock um Select+Read (~2 us).
+spin_lock_t* g_adc_lock = nullptr;
+bool         g_adc_hw_up = false;
+
+void adc_hw_up() {
+    if (g_adc_hw_up) return;
+    g_adc_lock = spin_lock_init(static_cast<uint>(spin_lock_claim_unused(true)));
+    adc_init();
+    adc_set_temp_sensor_enabled(true);
+    g_adc_hw_up = true;
+}
+
 void adc_bridge_init() {
     g_adc_ready       = false;
     g_adc_gpio_inited = 0;
+    adc_hw_up();
     if (!config::adc_bridge_enabled()) return;
-    adc_init();
     g_adc_ready = true;
 }
 
@@ -2690,10 +2703,38 @@ uint16_t adc_sample_channel(int ch) {
             adc_gpio_init(static_cast<uint>(gpio));
             g_adc_gpio_inited |= (1u << in);
         }
+        const uint32_t sv = spin_lock_blocking(g_adc_lock);
         adc_select_input(in);
-        return static_cast<uint16_t>(adc_read() >> 2);   // 12-Bit → 10-Bit
+        const uint16_t raw = adc_read();
+        spin_unlock(g_adc_lock, sv);
+        return static_cast<uint16_t>(raw >> 2);            // 12-Bit → 10-Bit
     }
     return 0x200;                                          // Mittenwert-Fallback
+}
+
+// Chiptemperatur (interner Sensor, ADC-Eingang NUM_ADC_CHANNELS-1). Core0
+// misst ca. 1x/s; 8 Samples gemittelt. Werte in 1/10 °C.
+int32_t  g_temp_cur = INT32_MIN, g_temp_min = INT32_MAX, g_temp_max = INT32_MIN;
+uint32_t g_temp_next_us = 0;
+
+void temp_poll_impl() {
+    if (!g_adc_hw_up) return;
+    const uint32_t now = time_us_32();
+    if (static_cast<int32_t>(now - g_temp_next_us) < 0) return;
+    g_temp_next_us = now + 1'000'000u;
+    uint32_t sum = 0;
+    for (int k = 0; k < 8; ++k) {
+        const uint32_t sv = spin_lock_blocking(g_adc_lock);
+        adc_select_input(ADC_TEMPERATURE_CHANNEL_NUM);
+        sum += adc_read();
+        spin_unlock(g_adc_lock, sv);
+    }
+    // T = 27 - (V - 0.706) / 0.001721, V = raw * 3.3 / 4096 (Datenblatt)
+    const float v = static_cast<float>(sum) * (3.3f / 4096.0f / 8.0f);
+    const int32_t t10 = static_cast<int32_t>((27.0f - (v - 0.706f) / 0.001721f) * 10.0f);
+    g_temp_cur = t10;
+    if (t10 < g_temp_min) g_temp_min = t10;
+    if (t10 > g_temp_max) g_temp_max = t10;
 }
 
 // =========================================================================
@@ -3391,6 +3432,11 @@ void init() {
 
 void i2c_bridge_reinit() { i2c_bridge_init(); live_map_poll(true); }
 void spi_bridge_reinit() { spi_bridge_init(); live_map_poll(true); }
+void temp_poll() { temp_poll_impl(); }
+bool chip_temp(int32_t& cur, int32_t& mn, int32_t& mx) {
+    cur = g_temp_cur; mn = g_temp_min; mx = g_temp_max;
+    return cur != INT32_MIN;
+}
 void adc_bridge_reinit() { adc_bridge_init(); live_map_poll(true); }
 void ct_bridge_reinit()  { ct_bridge_init(); live_map_poll(true); }
 void ncn_bridge_reinit() { ncn_bridge_init(); }

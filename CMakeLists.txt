@@ -178,6 +178,7 @@ target_link_libraries(emulator PRIVATE
     hardware_i2c
     hardware_spi
     hardware_adc
+    hardware_vreg
     hardware_timer
     hardware_watchdog
     hardware_pio

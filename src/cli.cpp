@@ -20,6 +20,7 @@
 #include "isp.h"
 #include "fault.h"
 #include "hardware/clocks.h"
+#include "hardware/vreg.h"
 #include "ncn5130.h"
 
 extern "C" void usb_stdio_task(void);
@@ -37,6 +38,8 @@ extern "C" void usb_stdio_task(void);
 
 
 namespace {
+
+void print_chip_status();
 
 constexpr std::size_t LINE_MAX = 192;
 
@@ -428,6 +431,7 @@ void cmd_status() {
     {
         const auto fs = faultsys::stats();
         const uint32_t mhz = clock_get_hz(clk_sys) / 1'000'000u;
+        print_chip_status();
         uint32_t sa, sm; peripherals::sample_cost(sa, sm);
         uint32_t tp[4]; trap_profile(tp);
         uint32_t ra[8], rc[8]; trap_region_profile(ra, rc);
@@ -523,8 +527,31 @@ void cmd_version() {
                 EMU_VERSION, PICO_SDK_VERSION_STRING);
 }
 
+// Takt, Kernspannung und Chiptemperatur des RP2350 (eine Zeile).
+void print_chip_status() {
+    static const uint16_t hi_mv[16] = {1350,1400,1500,1600,1650,1700,1800,1900,
+                                       2000,2350,2500,2650,2800,3000,3150,3300};
+    const unsigned v = static_cast<unsigned>(vreg_get_voltage());
+    const unsigned mv = (v < 16u) ? 550u + 50u * v : hi_mv[(v - 16u) & 15u];
+    std::printf("RP2350: %lu MHz, VREG %u.%02u V",
+                static_cast<unsigned long>(clock_get_hz(clk_sys) / 1'000'000u),
+                mv / 1000u, (mv % 1000u) / 10u);
+    int32_t tc, tn, tx;
+    if (peripherals::chip_temp(tc, tn, tx)) {
+        auto pr = [](const char* lbl, int32_t t) {
+            const int32_t a = t < 0 ? -t : t;
+            std::printf("%s%s%ld.%ld", lbl, t < 0 ? "-" : "",
+                        static_cast<long>(a / 10), static_cast<long>(a % 10));
+        };
+        pr(", Chiptemp ", tc); pr(" C (min ", tn); pr(" / max ", tx);
+        std::printf(" C)");
+    }
+    std::printf("\n");
+}
+
 void cmd_info() {
     std::printf("LPC1115-Emulator v%s\n", EMU_VERSION);
+    print_chip_status();
     std::size_t sz = storage::firmware_size();
     const char* hexn = usb_msc::loaded_hex_name();
     std::printf("Firmware-Datei: %s\n", sz == 0 ? "(keine)"
@@ -1644,6 +1671,7 @@ void run() {
         uart_bridge::uart0_cdc_poll();   // virtuelle LPC-UART0 <-> Serial-CDC
         isp::poll();
         peripherals::live_map_poll();
+        peripherals::temp_poll();
         if (emulator::guest_reset_pending()) {
             // Vom Gast angeforderter Soft-Reset (NVIC_SystemReset/WDT). Core1
             // hat geparkt; Core0 fuehrt den eigentlichen Core-Reset aus. Wie am
