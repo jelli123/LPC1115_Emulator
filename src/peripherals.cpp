@@ -1421,7 +1421,7 @@ struct CtModel {
     uint64_t capq[CAPQ];       // Flankenzeitpunkte [us], aeltester zuerst
     uint8_t  capq_n;
     uint8_t  capq_peak;        // Diagnose: groesste Tiefe
-    uint32_t capq_queued, capq_drop, capq_flush;
+    uint32_t capq_queued, capq_drop, capq_flush, capq_tx;
     // Zeitpunkt (fast_time_us), zu dem zuletzt ein Capture nach CR0 zugestellt
     // wurde. Bis CAP_VIEW_US danach liest der Gast den CAP0-Pin per GPIODATA
     // als Pegel NACH dieser Flanke (s. ct_cap_pin_view).
@@ -1451,7 +1451,7 @@ struct CtModel {
     uint8_t  tx_hold;
     bool     cr0_keep;
     uint64_t tx_hold_us, keep_us;
-    uint32_t sb_hold_n, sb_pull_n;
+    uint32_t sb_hold_n, sb_pull_n, db_hold_n, retro_n;
 };
 CtModel g_ct[4];
 
@@ -1770,44 +1770,67 @@ constexpr uint64_t SB_FRAME_GAP_NS = 2'000'000u;   // kein eigener Puls davor: T
 }
 
 void __not_in_flash_func(ct_tx_startbit_assist)(CtModel& c, uint64_t t_e) {
-    if (!config::tmatch_pio()) return;
+    if (!config::tmatch_pio() || !config::sblib_bus()) return;
     const uint64_t now_us = fast_time_us();
     const uint64_t now_ns = now_us * 1000u;
     const uint64_t te_ns  = t_e * 1000u;
     const uint64_t dly_ns = static_cast<uint64_t>(config::tmatch_delay_us()) * 1000u;
+    // Kurzer Stoerpuls (schon wieder high): den filtert die sblib selbst aus.
+    const bool spike = c.cap_pin >= 0 && gpio_get(static_cast<uint>(c.cap_pin)) && now_us < t_e + 30u;
     for (int m = 0; m < 4; ++m) {
-        if (c.tx_handle[m] < 0 || !c.txn[m]) continue;
+        if (c.tx_handle[m] < 0) continue;
         while (c.txn[m] && c.txq[m][0].end <= now_ns) {          // vorbei
             c.echo_last[m] = c.txq[m][0];
             c.txq[m][0] = c.txq[m][1]; --c.txn[m];
         }
-        if (!c.txn[m]) continue;
-        TxPulse& p = c.txq[m][0];
-        if (p.start <= now_ns + 3000u) continue;                  // beginnt schon
-        if (c.echo_last[m].end && c.echo_last[m].end + SB_FRAME_GAP_NS > p.start) continue;   // im Telegramm
-        if (te_ns + dly_ns >= p.start) continue;                  // Flanke nach unserem Startbit (Gast-Zeit)
-        // Kurzer Stoerpuls (schon wieder high): den filtert die sblib selbst aus.
-        if (c.cap_pin >= 0 && gpio_get(static_cast<uint>(c.cap_pin)) && now_us < t_e + 30u) continue;
-        const uint64_t off = p.start - dly_ns - te_ns;            // Abstand in Gast-Zeit
-        c.cr0_keep = true; c.keep_us = now_us;
-        if (off > SB_OFFSET_NS) {
-            c.txn[m] = 0;
-            pio_glue::tx_rebuild_begin(c.tx_handle[m], false);
-            pio_glue::tx_rebuild_end(c.tx_handle[m]);
-            c.tx_hold |= static_cast<uint8_t>(1u << m); c.tx_hold_us = now_us;
-            ++c.sb_hold_n;
-            ct_tr(c.irq_num, 20, static_cast<uint32_t>(off), 1);
+        const uint64_t rise = c.echo_last[m].end;                 // letzte eigene steigende Flanke
+        const TxPulse* p = c.txn[m] ? &c.txq[m][0] : nullptr;
+        if (p && p->start <= now_ns + 3000u) continue;            // beginnt schon
+        uint32_t kind;                                            // 1 Startbit zurueck, 2 Startbit sync, 3 Datenbit
+        uint64_t off = 0;
+        if (rise && (p ? rise + SB_FRAME_GAP_NS > p->start : now_ns < rise + 1'000'000u)) {
+            // Im Telegramm: fremde Flanke in der High-Phase, mehr als 3 us nach der
+            // eigenen steigenden Flanke (REFLECTION_IGNORE_DELAY) und mehr als 7 us vor
+            // dem naechsten eigenen Puls (BIT_OFFSET_MIN) bzw., ist noch keiner geplant
+            // (der Gast plant ihn erst ~60 us nach dem Match), innerhalb von 62 us
+            // (BIT_WAIT_TIME - BIT_OFFSET_MIN). Die sblib bricht dann ab bzw. empfaengt -
+            // am LPC ~5 us nach der Flanke, im Emulator erst nach ~60 us, wenn der
+            // naechste Puls schon am Pin ist (Pulse von 400-600 us). Planung sperren,
+            // bis der Gast die Flanke gelesen hat; sendet er weiter, folgt der Puls danach.
+            if (te_ns <= rise + 3000u) continue;
+            if (p ? te_ns + 7000u >= p->start : te_ns >= rise + 62'000u) continue;
+            kind = 3;
         } else {
-            TxPulse q = p;
+            if (!p || te_ns + dly_ns >= p->start) continue;      // Flanke nach unserem Startbit (Gast-Zeit)
+            off = p->start - dly_ns - te_ns;                      // Abstand in Gast-Zeit
+            kind = off > SB_OFFSET_NS ? 1u : 2u;
+        }
+        if (spike) continue;
+        c.cr0_keep = true; c.keep_us = now_us;
+        if (kind == 2) {
+            // sblib synchronisiert: Puls sofort, Ende = fremde Flanke + 35 us
+            // (MR = CR0 + BIT_PULSE_TIME - 1). Ihre spaeten MR-Writes den Plan nicht
+            // mehr aendern lassen (tx_hold bis CR0 gelesen und Handler zurueck).
+            TxPulse q = *p;
             q.start = now_ns;
+            q.end = te_ns + 35'000u > now_ns + 2000u ? te_ns + 35'000u : now_ns + 2000u;
+            c.tx_hold |= static_cast<uint8_t>(1u << m); c.tx_hold_us = now_us;
             pio_glue::tx_rebuild_begin(c.tx_handle[m], false);
             const bool ok = tx_emit_rel(c, m, now_ns, q);
             pio_glue::tx_rebuild_end(c.tx_handle[m]);
             c.txq[m][0] = q;
             c.txn[m] = ok ? 1 : 0;
             ++c.sb_pull_n;
-            ct_tr(c.irq_num, 20, static_cast<uint32_t>(off), 2);
+        } else {
+            if (p) {
+                c.txn[m] = 0;
+                pio_glue::tx_rebuild_begin(c.tx_handle[m], false);
+                pio_glue::tx_rebuild_end(c.tx_handle[m]);
+            }
+            c.tx_hold |= static_cast<uint8_t>(1u << m); c.tx_hold_us = now_us;
+            if (kind == 1) ++c.sb_hold_n; else ++c.db_hold_n;
         }
+        ct_tr(c.irq_num, 20, static_cast<uint32_t>(off / 1000u), kind);
     }
 }
 
@@ -2235,10 +2258,29 @@ void __not_in_flash_func(ct_sample_capture_pio)(CtModel& c) {
         const bool own = dly && ct_is_own_echo(c, t_edge);
         if (!own && !level && (c.ccr & 0x4u)) ct_tx_startbit_assist(c, t_edge);
         ++c.cap_n;
-        if (!own && (c.ccr & 0x4u) && (c.capq_n || !ct_tx_busy(c, t_edge))) {
-            ct_tr(c.irq_num, 1, static_cast<uint32_t>(t_edge), c.capq_n);
-            if (c.capq_n < CtModel::CAPQ) c.capq[c.capq_n++] = t_edge;
-            else { c.capq[CtModel::CAPQ - 1] = t_edge; ++c.capq_drop; }
+        // Fremde Flanke waehrend des Sendens: direkt nach CR0, ausser der Gast hat
+        // einen frueheren Match noch nicht verarbeitet. Am LPC sind das zwei
+        // Interrupts (z. B. Startbit-Ende, 8 us spaeter fremdes Startbit -> sblib
+        // erkennt die Kollision); in einem gemeinsamen Handlerlauf nimmt die sblib
+        // den Timeout-Zweig und uebersieht die Kollision. Dann ueber die Queue.
+        bool tx_split = false;
+        if (!own && (c.ccr & 0x4u) && !c.capq_n && ct_tx_busy(c, t_edge)) {
+            if (!advanced) { ct_advance(c); advanced = true; }
+            tx_split = (c.ir & c.ir_unseen & 0xFu) || c.ir_deferred
+                    || irq_inject::in_service(static_cast<int>(c.irq_num));
+            if (tx_split) ++c.capq_tx;
+        }
+        // Waehrend des Sendens liegen die eigenen Pulse um dly spaeter am Pin als im
+        // Timer-Modell. Fremde Flanken dann ebenso auf die Modellzeit zurueckrechnen,
+        // sonst sieht die sblib sie um dly zu spaet (z. B. eine fremde Startflanke
+        // direkt an der eigenen steigenden Flanke nicht im Reflexionsfenster < 3 us,
+        // sondern als Kollision 20 us danach).
+        const bool tx_now = !own && dly && ct_tx_busy(c, t_edge);
+        const uint64_t t_f = tx_now ? t_edge - dly : t_edge;
+        if (!own && (c.ccr & 0x4u) && (c.capq_n || tx_split || !ct_tx_busy(c, t_edge))) {
+            ct_tr(c.irq_num, 1, static_cast<uint32_t>(t_f), c.capq_n);
+            if (c.capq_n < CtModel::CAPQ) c.capq[c.capq_n++] = t_f;
+            else { c.capq[CtModel::CAPQ - 1] = t_f; ++c.capq_drop; }
             ++c.capq_queued;
             if (c.capq_n > c.capq_peak) c.capq_peak = c.capq_n;
             continue;
@@ -2248,7 +2290,7 @@ void __not_in_flash_func(ct_sample_capture_pio)(CtModel& c) {
         if ((c.ir & c.ir_unseen & (1u << 4)) && !own) ++c.cap_overrun;
         // Fremde Startbit-Flanke noch ungelesen: das eigene Echo laesst CR0 stehen.
         if (own && c.cr0_keep && fast_time_us() - c.keep_us < 2000u) { c.ir |= (1u << 4); continue; }
-        c.cr0 = ct_tc_at(c, own ? t_edge - dly : t_edge);
+        c.cr0 = ct_tc_at(c, own ? t_edge - dly : t_f);
         if (!own) c.cap_deliv_us = fast_time_us();
         c.ir |= (1u << 4);
         c.ir_unseen |= (1u << 4);
@@ -2354,6 +2396,29 @@ static void __noinline __not_in_flash_func(ct_drop_deferred)(CtModel& c, uint32_
 // Periode (ir_fresh), damit resetFlags() am Handlerende ihn nicht loescht.
 // Sonst ging der Periodeninterrupt verloren, MR0 blieb stehen und die PWM gab
 // einen zusaetzlichen Puls aus: der Rest des Zeichens lag ein Bit zu spaet.
+// Verspaeteter Perioden-Match: der Handler dieses Timers setzt den Reset-Match
+// auf einen Wert, den TC schon (um <= 300 Ticks) ueberschritten hat. Am LPC kaeme
+// der Schreibzugriff rechtzeitig (sblib-Startbit-Sync: MR = CR0 + 34, ~5 us nach
+// der Flanke); im Emulator laeuft der Handler ~60 us spaeter. Den Reset dann so
+// nachholen, als waere er zum programmierten Zeitpunkt erfolgt - sonst rechnete das
+// Modell TC modulo der neuen Periode, und das Bit-Timing des Telegramms verschob
+// sich um 40-60 us.
+static inline void __not_in_flash_func(ct_mr_retro)(CtModel& c, uint32_t k) {
+    if (!((c.mcr >> (k * 3u)) & 0x2u) || !c.enabled || !config::sblib_bus()) return;
+    if (irq_inject::active_irq() != static_cast<int>(c.irq_num)) return;
+    const uint32_t mr = c.mr[k] & (c.is32 ? 0xFFFF'FFFFu : 0xFFFFu);
+    if (c.tc <= mr || c.tc - mr - 1u > 300u) return;
+    if (ct_period(c) != static_cast<uint64_t>(mr) + 1u) return;
+    c.tc = c.tc - mr - 1u;
+    if ((c.mcr >> (k * 3u)) & 0x1u) {
+        const uint32_t bit = 1u << k;
+        c.ir |= bit; c.ir_unseen |= bit; c.ir_fresh |= bit;
+        irq_inject::pend(c.irq_num);
+    }
+    ++c.retro_n;
+    ct_tr(c.irq_num, 21, mr, c.tc);
+}
+
 template <class P>
 static inline void __not_in_flash_func(ct_mr_write)(CtModel& c, uint32_t k, P& patch, bool word) {
     const uint32_t bit = 1u << k;
@@ -2362,6 +2427,7 @@ static inline void __not_in_flash_func(ct_mr_write)(CtModel& c, uint32_t k, P& p
     if (word && c.mr[k] == old && (c.ir & c.ir_unseen & bit)) c.ir_fresh |= bit;   // nur ganze Woerter (STR)
     ct_drop_deferred(c, bit);
     c.mr_fresh |= bit;
+    if (word && c.mr[k] != old) ct_mr_retro(c, k);
 }
 
 void __not_in_flash_func(ct_write_reg)(uint32_t idx, uint32_t reg, uint32_t val, uint32_t mask) {
@@ -4189,8 +4255,8 @@ void ct_capq_debug(int idx, uint32_t& queued, uint32_t& peak, uint32_t& drop, ui
     const CtModel& c = g_ct[idx & 3];
     queued = c.capq_queued; peak = c.capq_peak; drop = c.capq_drop; flush = c.capq_flush; deferred = c.def_n;
 }
-void ct_startbit_debug(int idx, uint32_t& hold, uint32_t& pull) {
-    const CtModel& c = g_ct[idx & 3]; hold = c.sb_hold_n; pull = c.sb_pull_n;
+void ct_startbit_debug(int idx, uint32_t& hold, uint32_t& pull, uint32_t& split, uint32_t& dhold, uint32_t& retro) {
+    const CtModel& c = g_ct[idx & 3]; hold = c.sb_hold_n; pull = c.sb_pull_n; split = c.capq_tx; dhold = c.db_hold_n; retro = c.retro_n;
 }
 void ct_tccomp_debug(int idx, uint32_t& n, uint32_t& last) {
     const CtModel& c = g_ct[idx & 3]; n = c.tc_comp_n; last = c.tc_comp_last;
@@ -4230,13 +4296,13 @@ void ct_trace_dump() {
             }
         }
     }
-    static const char* nm[21] = {"?","cap-ein","cap-zu","match-hold","match-nach","match","IR-rd","IR-wr",
-                                 "TC-wr","MR2-wr","MCR-wr","inject","return","CCR-wr","TCR-wr","flush","tx-puls","MR0-wr","ACK-fehlt","match-weg","startbit"};
+    static const char* nm[22] = {"?","cap-ein","cap-zu","match-hold","match-nach","match","IR-rd","IR-wr",
+                                 "TC-wr","MR2-wr","MCR-wr","inject","return","CCR-wr","TCR-wr","flush","tx-puls","MR0-wr","ACK-fehlt","match-weg","startbit","MR-nachgeh"};
     const uint32_t t0 = n ? g_ct_trace[0].t : 0;
     for (uint32_t i = 0; i < n; ++i) {
         const CtTrace& e = g_ct_trace[i];
         const uint32_t dt = (e.t - t0) / 15u;   // 0.1 us bei 150 MHz
-        std::printf("%6lu.%lu %-10s %08lx %08lx\n", static_cast<unsigned long>(dt / 10u), static_cast<unsigned long>(dt % 10u), nm[e.type < 21 ? e.type : 0],
+        std::printf("%6lu.%lu %-10s %08lx %08lx\n", static_cast<unsigned long>(dt / 10u), static_cast<unsigned long>(dt % 10u), nm[e.type < 22 ? e.type : 0],
                     static_cast<unsigned long>(e.a), static_cast<unsigned long>(e.b));
         if ((i & 31) == 31) sleep_ms(20);   // UART-Puffer nicht ueberlaufen lassen
     }
@@ -4252,7 +4318,7 @@ void ct_trace_dump() {
             const CtFl& e = g_fl[i % CT_FL_N];
             t_us += (static_cast<uint32_t>(static_cast<uint16_t>(e.t - prev)) * 128u) / 150u;
             prev = e.t;
-            std::printf("%6lu %-10s %04x %04x\n", static_cast<unsigned long>(t_us), nm[e.type < 21 ? e.type : 0], e.a, e.b);
+            std::printf("%6lu %-10s %04x %04x\n", static_cast<unsigned long>(t_us), nm[e.type < 22 ? e.type : 0], e.a, e.b);
             if ((i & 31) == 31) sleep_ms(20);
         }
         g_fl_n = 0;

@@ -642,6 +642,9 @@ void build_config_ini(char* buf, uint32_t cap, uint32_t& out_len) {
     A("#   Reserve fuer den Gast-Handler, der den Puls der laufenden Periode erst\n");
     A("#   nach dem Timer-Reset setzt (sblib: MR0 bis 69 us danach). Default 20.\n");
     A("tmatch_delay=%u\n", static_cast<unsigned>(config::tmatch_delay_us()));
+    A("# sblib-Sende-Heuristiken am Bus-Timer (Startbit-Arbitrierung, Kollision);\n");
+    A("# nur fuer Selfbus-Firmware, generische Programme: off\n");
+    A("sblib_bus=%s\n", config::sblib_bus() ? "on" : "off");
     A("# tcap.<t>=<gpio>   Capture-Eingang (Bus-RX), t: 0=CT16B0 1=CT16B1 2=CT32B0 3=CT32B1\n");
     A("# tmat.<t>.<m>=<gpio> Match-Ausgang (Bus-TX), m=0..3\n");
     A("# Pin entfernen/abschalten: Zeile loeschen oder Wert -1.\n");

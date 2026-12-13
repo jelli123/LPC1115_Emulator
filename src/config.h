@@ -69,6 +69,7 @@ inline constexpr const char* KEY_TMAT_PREFIX     = "tmat.";
 inline constexpr const char* KEY_TCAP_PIO        = "tcap_pio";        // "0"/"1" (opt-in)
 inline constexpr const char* KEY_TMATCH_PIO      = "tmatch_pio";      // "0"/"1" (opt-in, Match/PWM)
 inline constexpr const char* KEY_TMATCH_DELAY    = "tmatch_delay";    // us, Latenzausgleich der Match-Pulse
+inline constexpr const char* KEY_SBLIB_BUS       = "sblib_bus";       // "0"/"1": sblib-Bus-Heuristiken (Selfbus)
 inline constexpr const char* KEY_WFI_PIN_WAKEUP  = "wfi_pin_wakeup";   // "0"/"1" (opt-in)
 inline constexpr const char* KEY_PRIMASK_SHADOW  = "primask_shadow";   // "0"/"1" (opt-in)
 // Bootloader->Applikation: Erkennungs-/Descriptor-Adressen (hex oder dezimal).
@@ -259,6 +260,11 @@ void        set_tmatch_pio(bool v);
 // ab ~30 us faellt das Echo zu nah ans Periodenende (sblib sendete fehlerhaft).
 uint32_t    tmatch_delay_us();
 void        set_tmatch_delay_us(uint32_t v);
+// sblib-spezifische Sende-Heuristiken am Bus-Timer (Startbit-Arbitrierung,
+// Kollision in der High-Phase, nachgeholter Perioden-Match). Aus fuer generische
+// LPC-Programme; das Selfbus-Board-Profil schaltet sie ein.
+bool        sblib_bus();
+void        set_sblib_bus(bool v);
 // WFI-Pin-Wakeup (opt-in, Default aus): patcht WFI der Gast-Firmware auf
 // einen SVC-Trap, sodass eine reine WFI-Warteschleife durch echte
 // RP2350-Pin-Flanken (und zeitbasierte Modelle) geweckt werden kann.

@@ -71,6 +71,7 @@ int8_t   g_ct_mat[4][4] = {
 bool     g_tcap_pio = true;     // PIO: noetig fuer KNX-Bit-Timing (Software-Pfad zu grob)
 bool     g_tmatch_pio = true;
 uint32_t g_tmatch_delay_us = 20;
+bool     g_sblib_bus = false;
 
 constexpr int      MAX_GPIO    = 47;          // RP2350-Pinanzahl konservativ
 
@@ -172,6 +173,7 @@ void apply_defaults() {
     g_tcap_pio = true;
     g_tmatch_pio = true;
     g_tmatch_delay_us = 20;
+    g_sblib_bus = false;
 }
 
 // Weist einem LPC-Pin einen RP2350-GPIO zu und erzwingt dabei Eindeutigkeit:
@@ -277,6 +279,21 @@ extern "C" const uint32_t emu_board_ini_len;
 
 const char* board_name()              { return emu_board_name; }
 bool        board_profile_available() { return emu_board_ini_len > 0; }
+
+// Steht im eingebetteten Board-Profil eine Zeile "<key>=on" bzw. "=1"?
+bool board_ini_flag_on(const char* key) {
+    const std::size_t kl = std::strlen(key);
+    const char* p = emu_board_ini;
+    const char* end = emu_board_ini + emu_board_ini_len;
+    while (p < end) {
+        const char* nl = static_cast<const char*>(std::memchr(p, '\n', static_cast<std::size_t>(end - p)));
+        const char* le = nl ? nl : end;
+        if (static_cast<std::size_t>(le - p) > kl && std::strncmp(p, key, kl) == 0 && p[kl] == '=')
+            return (le - p >= static_cast<long>(kl + 3) && std::strncmp(p + kl + 1, "on", 2) == 0) || p[kl + 1] == '1';
+        p = le + 1;
+    }
+    return false;
+}
 
 bool apply_board_profile() {
     if (!board_profile_available()) return false;
@@ -474,6 +491,10 @@ bool apply_from_store() {
         uint32_t v;
         if (parse_uint32(buf, v)) set_tmatch_delay_us(v);
     }
+    // Aeltere gespeicherte Konfigurationen kennen den Schluessel nicht: dann den
+    // Wert des eingebetteten Board-Profils nehmen (Selfbus-Boards: an).
+    if (storage::config_get(KEY_SBLIB_BUS, buf, sizeof buf)) g_sblib_bus = (buf[0] == '1');
+    else                                                     g_sblib_bus = board_ini_flag_on("sblib_bus");
     load_pin_map_from_storage();
     reserve_cli_uart_pins();
     return true;
@@ -630,6 +651,7 @@ bool sync_to_store() {
     if (!storage::config_set(KEY_TMATCH_PIO, buf)) return false;
     std::snprintf(buf, sizeof buf, "%u", static_cast<unsigned>(g_tmatch_delay_us));
     if (!storage::config_set(KEY_TMATCH_DELAY, buf)) return false;
+    if (!storage::config_set(KEY_SBLIB_BUS, g_sblib_bus ? "1" : "0")) return false;
     char key[24];
     for (std::size_t i = 0; i < LPC_PIN_COUNT; ++i) {
         if (g_pin_map.lpc_to_rp[i] < 0) continue;
@@ -781,6 +803,8 @@ bool __not_in_flash_func(tmatch_pio)()            { return g_tmatch_pio; }
 void set_tmatch_pio(bool v)  { g_tmatch_pio = v; }
 uint32_t __not_in_flash_func(tmatch_delay_us)() { return g_tmatch_delay_us; }
 void set_tmatch_delay_us(uint32_t v) { g_tmatch_delay_us = (v > 25u) ? 25u : v; }
+bool __not_in_flash_func(sblib_bus)()             { return g_sblib_bus; }
+void set_sblib_bus(bool v)  { g_sblib_bus = v; }
 
 bool __not_in_flash_func(wfi_pin_wakeup)()                { return g_wfi_pin_wakeup; }
 void set_wfi_pin_wakeup(bool v)      { g_wfi_pin_wakeup = v; }
@@ -965,6 +989,9 @@ uint32_t apply_ini(const char* buf, uint32_t len, bool* erase_request, bool auth
                                    std::strcmp(eq, "1")  == 0);
         } else if (std::strcmp(line, "tmatch_delay") == 0) {
             set_tmatch_delay_us(static_cast<uint32_t>(std::strtoul(eq, nullptr, 0)));
+        } else if (std::strcmp(line, "sblib_bus") == 0) {
+            set_sblib_bus(std::strcmp(eq, "on") == 0 ||
+                                  std::strcmp(eq, "1")  == 0);
         } else if (std::strcmp(line, "wfi_pin_wakeup") == 0) {
             set_wfi_pin_wakeup(std::strcmp(eq, "on") == 0 ||
                                        std::strcmp(eq, "1")  == 0);
