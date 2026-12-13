@@ -4301,7 +4301,7 @@ void ct_trace_dump() {
     const uint32_t t0 = n ? g_ct_trace[0].t : 0;
     for (uint32_t i = 0; i < n; ++i) {
         const CtTrace& e = g_ct_trace[i];
-        const uint32_t dt = (e.t - t0) / 15u;   // 0.1 us bei 150 MHz
+        const uint32_t dt = (e.t - t0) / (clock_get_hz(clk_sys) / 10'000'000u);   // 0.1 us
         std::printf("%6lu.%lu %-10s %08lx %08lx\n", static_cast<unsigned long>(dt / 10u), static_cast<unsigned long>(dt % 10u), nm[e.type < 22 ? e.type : 0],
                     static_cast<unsigned long>(e.a), static_cast<unsigned long>(e.b));
         if ((i & 31) == 31) sleep_ms(20);   // UART-Puffer nicht ueberlaufen lassen
