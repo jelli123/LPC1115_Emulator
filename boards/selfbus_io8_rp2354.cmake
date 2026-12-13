@@ -24,3 +24,7 @@ else()
     message(FATAL_ERROR "EMU_CLI_UART muss jp7 oder jp6 sein (ist: ${EMU_CLI_UART})")
 endif()
 message(STATUS "IO-8x: CLI-UART auf ${EMU_CLI_UART}")
+
+# Systemtakt: 250 MHz bei Standard-Kernspannung (1,10 V) - Reserve bis ca. 40 °C
+# Umgebung. 300 MHz nur mit -DEMU_SYS_CLK_MHZ=300 (ggf. -DEMU_SYS_VREG=1_20).
+set(EMU_SYS_CLK_MHZ "250" CACHE STRING "RP2350-Systemtakt in MHz (150, 200, 250, 300)")
